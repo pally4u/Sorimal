@@ -173,6 +173,23 @@ def language_rewrite_prompt(text: str, language: str) -> str:
     )
 
 
+TERM_SYSTEM_PROMPT = (
+    "너는 음성 인식 받아쓰기의 오류를 찾는 교정자다. 같은 말이 여러 모양으로 잘못 받아써진 표기들을 보고 원래 말을 알아낸다. "
+    "확실하지 않으면 지어내지 않고 빈 문자열로 답한다."
+)
+
+
+def term_prompt(spellings: list[tuple[str, int, str]]) -> str:
+    """spellings: (표기, 나온 횟수, 처음 나온 곳의 앞뒤 글)."""
+    listed = "\n".join(f"- {text} ({count}회): …{context}…" for text, count, context in spellings)
+    return (
+        "다음은 한국어 음성을 받아쓴 글에서 발음이 비슷한 표기들을 모은 것이다. "
+        "이 표기들이 모두 같은 말(고유명사·외래어·전문용어)을 잘못 받아쓴 것이라면 원래 말을 바른 표기로 답하라. "
+        "영문 고유명사는 영문 공식 표기로 쓴다. 맞는 표기이거나 서로 다른 말이거나 확실하지 않으면 빈 문자열로 답하라.\n"
+        '형식: {"term": "원래 말 또는 빈 문자열"}\n\n' + listed
+    )
+
+
 DIRECT_SYSTEM_PROMPT = "너는 음성을 들리는 그대로 받아쓰는 속기사다. 내용을 바꾸거나 요약하지 않는다."
 TRANSCRIPT_MARKER = "=====원문====="
 SUMMARY_MARKER = "=====요약====="

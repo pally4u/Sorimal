@@ -19,6 +19,7 @@ from ..domain.segmentation import section_budget
 from ..domain.settings import Settings
 from ..domain.speakers import assign_speakers
 from ..domain.transcript_check import check_transcript
+from ..domain.term_discovery import TERM_SCHEMA, find_suspect_groups, parse_term, verified_rules
 from ..domain.variants import find_variants
 from .document_summarizer import DocumentSummarizer
 from .errors import ApplicationError, LlmError, NotFoundError, TranscribeError
@@ -35,7 +36,7 @@ from .ports import (
     TranscribeOptions,
     Transcriber,
 )
-from .prompts import DIRECT_SYSTEM_PROMPT, direct_audio_prompt, parse_direct_transcript
+from .prompts import DIRECT_SYSTEM_PROMPT, TERM_SYSTEM_PROMPT, direct_audio_prompt, parse_direct_transcript, term_prompt
 
 log = logging.getLogger(__name__)
 
@@ -275,9 +276,9 @@ class JobService:
                 transcript = replace(transcript, segments=assign_speakers(transcript.segments, turns))
             else:
                 job.warn("화자 구분 결과가 0건이라 화자 표시 없이 진행했습니다.")
+        self._release_transcriber(job)  # 용어 찾기·요약 LLM 이 GPU 를 쓰기 전에 내린다
         transcript = self._correct(job, transcript, settings)
         job.attach_transcript(transcript)
-        self._release_transcriber(job)
         self._summarize(job, transcript, settings)
 
     def _run_direct(self, job: Job, audio: Path, settings: Settings) -> None:
@@ -296,12 +297,12 @@ class JobService:
         # 요약은 받아쓰기 흐름과 같은 구간 요약으로 만든다(같은 목차·같은 검사).
         self._summarize(job, transcript, settings)
 
-    @classmethod
-    def _correct(cls, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
-        """교정 사전 → 발음 맞추기(용어집)를 적용하고 원문 결함(환각 문구·반복·빈틈)을 경고로 남긴다."""
+    def _correct(self, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
+        """교정 사전 → 발음 맞추기(용어집) → 용어 찾기(LLM)를 적용하고 원문 결함(환각 문구·반복·빈틈)을 경고로 남긴다."""
         original = transcript
-        transcript = cls._apply_dictionary(job, transcript, settings)
-        transcript = cls._apply_glossary(job, transcript, settings)
+        transcript = self._apply_dictionary(job, transcript, settings)
+        transcript = self._apply_glossary(job, transcript, settings)
+        transcript = self._discover_terms(job, transcript, settings)
         if transcript is not original:
             job.raw_transcript = original
         for warning in check_transcript(transcript):
@@ -333,6 +334,45 @@ class JobService:
         job.note(
             f"발음이 비슷한 표기 {result.total}곳을 용어집 표기로 바꿨습니다({shown}{more}). "
             "교정 전 원문도 저장합니다. 잘못 바뀐 것은 교정 전 원문에서 확인하세요."
+        )
+        return result.transcript
+
+    def _discover_terms(self, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
+        """용어집에 없는 말이 여러 모양으로 틀리게 받아써진 묶음을 LLM 에 묻고, 발음이 맞는 표기만 바꾼다."""
+        groups = find_suspect_groups(transcript, glossary_for((*job.terms, *settings.glossary)))
+        if not groups:
+            return transcript
+        llm = self._llm_factory.text_llm(settings.llm)
+        rules = []
+        found: list[str] = []
+        failed = rejected = 0
+        for n, group in enumerate(groups, 1):
+            job.report_stage_progress(1.0, f"틀리게 받아써진 용어를 찾는 중 ({n}/{len(groups)})")
+            spellings = [(s.text, s.count, s.context) for s in group.spellings]
+            try:
+                raw = llm.complete_json(TERM_SYSTEM_PROMPT, term_prompt(spellings), TERM_SCHEMA)
+            except LlmError as exc:
+                failed += 1
+                log.warning("용어 찾기 LLM 호출 실패: %s", exc)
+                continue
+            term = parse_term(raw, group)
+            if term is None:
+                continue
+            accepted, dropped = verified_rules(group, term)
+            rejected += dropped
+            if accepted:
+                rules.extend(accepted)
+                found.append(f"{term}({', '.join(r.wrong for r in accepted)})")
+        if failed:
+            job.warn(f"용어 찾기: 묶음 {len(groups)}개 중 {failed}개는 LLM 응답을 받지 못해 건너뛰었습니다.")
+        result = apply_corrections(transcript, tuple(rules))
+        if not result.total:
+            job.note(f"용어 찾기: 비슷한 표기 묶음 {len(groups)}개를 LLM 에 물었지만 바꾼 곳은 0곳입니다.")
+            return transcript
+        skipped = f" 발음이 멀어 받아들이지 않은 표기 {rejected}개는 그대로 뒀습니다." if rejected else ""
+        job.note(
+            f"용어 찾기: LLM 이 찾은 용어로 {result.total}곳을 바꿨습니다 — {'; '.join(found)}.{skipped} "
+            "맞으면 내 용어집에 넣어 두세요. 잘못 바뀐 것은 교정 전 원문에서 확인하세요."
         )
         return result.transcript
 
