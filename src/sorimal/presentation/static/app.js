@@ -34,7 +34,10 @@ let currentJobId = null;
 let jobView = "sum";        // 결과 보기: sum | raw | log
 let rawView = "fixed";      // 원문 보기: fixed | raw
 let lastRendered = "";      // 결과 화면을 같은 내용으로 다시 그리지 않으려고 쓴다
-const dismissed = new Set(); // "둘 다 맞음"으로 넘긴 교정 후보
+// 교정 후보 처리 결과(작업별). 결과 화면을 다시 그려도 고른 것이 풀리지 않게 화면이 아니라 여기에 둔다.
+const dismissed = new Set(); // "둘 다 맞음"으로 넘긴 후보: `${작업}|${틀린}|${바른}`
+const chosen = new Map();    // 교정 사전에 넣은 후보: `${작업}|${틀린}|${바른}` → {wrong, right}
+const candKey = (jobId, wrong, right) => `${jobId}|${wrong}|${right}`;
 let pollTimer = null;
 
 // ---------- 공통 ----------
@@ -343,6 +346,7 @@ intake.addEventListener("submit", async (e) => {
     fd.append("url", $("#src").value.trim());
     fd.append("rights_confirmed", "true");
     fd.append("mode", "whisper");
+    fd.append("use_captions", $("#use-captions").checked ? "true" : "false");
   } else {
     fd.append("source_type", "audio_file");
     fd.append("file", pickedFile);
@@ -421,7 +425,13 @@ async function loadSpeedFact() {
 
 // ---------- 작업 화면: 처리 과정(끝나기 전)·결과(끝난 뒤) ----------
 function stageTitle(job, status) {
-  if (status === "preparing") return job.based_on ? "원문 준비" : job.source_type === "youtube" ? "오디오 받기" : "파일 준비";
+  if (status === "preparing") {
+    if (job.based_on) return "원문 준비";
+    if (job.from_captions) return "자막 받기";
+    if (job.source_type !== "youtube") return "파일 준비";
+    // 자막이 있는지는 이 단계 안에서 알게 된다 — 확인 중에는 둘 다 적는다
+    return job.status === "preparing" ? "자막 확인·오디오 받기" : "오디오 받기";
+  }
   if (status === "transcribing") return job.mode === "ai_direct" ? "AI 받아쓰기" : "받아쓰기";
   return STAGE_LABEL[status] || status;
 }
@@ -429,8 +439,8 @@ function stageTitle(job, status) {
 /** 처리 기록(notes)을 단계에 나눠 붙인다. */
 function notesFor(job, status) {
   return job.notes.filter((n) => {
-    if (n.startsWith("받아쓰기는 다시 하지 않고")) return status === "preparing";
-    if (n.startsWith("용어 힌트")) return status === "transcribing";
+    if (n.startsWith("받아쓰기는 다시 하지 않고") || n.startsWith("자막:")) return status === "preparing";
+    if (n.startsWith("용어 힌트")) return status === (job.from_captions ? "correcting" : "transcribing");
     return status === "correcting";
   });
 }
@@ -439,7 +449,13 @@ function stageDescription(job, stage) {
   if (stage.state === "now") return escapeHtml(job.message);
   if (stage.state === "wait") return "";
   switch (stage.status) {
-    case "preparing": return job.based_on ? "원래 작업의 교정 전 원문을 가져왔습니다." : job.source_type === "youtube" ? "유튜브에서 소리만 받았습니다." : "올린 파일을 준비했습니다.";
+    case "preparing":
+      if (job.based_on) return "원래 작업의 교정 전 원문을 가져왔습니다.";
+      if (job.from_captions) {
+        const kind = job.caption_source === "uploader" ? "올린 사람이 만든 자막" : "유튜브 자동 생성 자막";
+        return `음성을 받아쓰지 않고 ${kind}을 원문으로 썼습니다.`;
+      }
+      return job.source_type === "youtube" ? "유튜브에서 소리만 받았습니다." : "올린 파일을 준비했습니다.";
     case "transcribing": return escapeHtml(job.engine || "");
     case "diarizing": return "화자를 나눴습니다.";
     case "correcting": return notesFor(job, "correcting").length ? "" : "바꾼 표기가 없습니다.";
@@ -463,12 +479,20 @@ function renderTimeline(job, label) {
     const miniBar = stage.state === "now" && job.stage_fraction > 0
       ? `<div class="mini-bar" role="progressbar" aria-label="${stageTitle(job, stage.status)} 진행" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(job.stage_fraction * 100)}"><i style="width:${Math.round(job.stage_fraction * 100)}%"></i></div>` : "";
     const error = stage.state === "failed" ? `<p class="stage-err">${escapeHtml(job.error || "")}</p>` : "";
-    const detail = notes.length && stage.state !== "wait" ? `<div class="detail"><ul>${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul></div>` : "";
+    const detail = notes.length && stage.state !== "wait" ? `<div class="detail"><ul>${notes.map((n) => `<li>${escapeHtml(n.replace(/^자막: /, ""))}</li>`).join("")}</ul></div>` : "";
     return `<li class="${cls}"><span class="mk"></span>
       <h3>${stageTitle(job, stage.status)} <small>${time}</small></h3>
       ${desc ? `<p>${desc}</p>` : ""}${error}${miniBar}${detail}</li>`;
   }).join("");
-  return `<ol class="timeline" aria-label="${label}">${items}</ol>`;
+  return `<ol class="timeline" aria-label="${label}">${items}</ol>${totalLine(job)}`;
+}
+
+/** 총 소요시간: 작업을 만든 때부터 끝난 때(진행 중이면 지금)까지. */
+function totalLine(job) {
+  const end = isFinished(job) ? new Date(job.updated_at) : new Date();
+  const seconds = Math.max(0, (end - new Date(job.created_at)) / 1000);
+  const tail = isFinished(job) ? "" : " <small>(진행 중)</small>";
+  return `<p class="total-time">총 소요시간 <b>${fmtDuration(seconds)}</b>${tail}</p>`;
 }
 
 function metaLine(job) {
@@ -477,7 +501,8 @@ function metaLine(job) {
     job.source_type === "youtube" ? "유튜브" : "음성 파일",
     job.media_seconds ? fmtMedia(job.media_seconds) : null,
     job.doc_type_label,
-    job.mode === "ai_direct" ? "AI 직접 분석" : null,
+    job.mode === "ai_direct" && !job.from_captions ? "AI 직접 분석" : null,
+    job.caption_source === "uploader" ? "올린 사람 자막으로 요약" : job.caption_source === "auto" ? "유튜브 자동 생성 자막으로 요약" : null,
     job.based_on ? "다시 요약한 작업" : null,
   ];
   if (isFinished(job)) {
@@ -508,7 +533,7 @@ async function renderJob() {
     return;
   }
   // 끝난 작업은 내용이 바뀌었을 때만 다시 그린다(읽던 자리·펼친 칸을 지킨다)
-  const key = `${job.id}|${job.updated_at}|${jobView}|${rawView}|${[...dismissed].join(",")}`;
+  const key = `${job.id}|${job.updated_at}|${jobView}|${rawView}|${[...dismissed].join(",")}|${[...chosen.keys()].join(",")}`;
   if (key === lastRendered) return;
   lastRendered = key;
   renderResult(box, job);
@@ -518,11 +543,12 @@ function renderRunning(box, job) {
   const elapsed = (Date.now() - new Date(job.created_at)) / 1000;
   const eta = etaPhrase(job);
   const ends = job.eta_seconds !== null && !job.eta_partial ? `${fmtClock(new Date(Date.now() + job.eta_seconds * 1000))} 쯤 끝남 · ` : "";
+  // ends 뒤에 붙는 '총 소요'는 타임라인 아래 줄과 같은 값이다
   const pct = Math.round(job.progress * 100);
   box.innerHTML = `
     <div class="head-row"><div><h1>${escapeHtml(job.title || job.source)}</h1><p class="sub">${metaLine(job)}</p></div></div>
     <div class="panel">
-      <div class="eta"><b>${eta || "예상 시간 계산 중"}</b><span>${ends}지금까지 ${fmtDuration(elapsed)}</span></div>
+      <div class="eta"><b>${eta || "예상 시간 계산 중"}</b><span>${ends}총 소요 ${fmtDuration(elapsed)}</span></div>
       <div class="bar" role="progressbar" aria-label="전체 진행" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
       ${renderTimeline(job, "처리 단계")}
     </div>
@@ -530,19 +556,27 @@ function renderRunning(box, job) {
 }
 
 function renderNotice(job) {
-  const cands = job.candidates.filter((c) => !dismissed.has(`${c.wrong}|${c.right}`));
-  const total = cands.length + job.warnings.length;
-  if (!total) return "";
+  const cands = job.candidates.filter((c) => !dismissed.has(candKey(job.id, c.wrong, c.right)));
+  const picked = (c) => chosen.get(candKey(job.id, c.wrong, c.right)) || chosen.get(candKey(job.id, c.right, c.wrong));
+  const open = cands.filter((c) => !picked(c)).length;
+  const total = open + job.warnings.length;
+  if (!total && !cands.length) return "";
   const rows = cands.map((c) => {
+    const rule = picked(c);
+    if (rule) {
+      return `<div class="cand done"><span>교정 사전에 넣었습니다: ${escapeHtml(rule.wrong)} → ${escapeHtml(rule.right)}</span>
+        <div class="pair"><button type="button" class="btn" data-resummarize>교정 적용해 다시 요약</button></div></div>`;
+    }
     const btn = (wrong, right) => `<button type="button" class="btn" data-rule data-wrong="${escapeHtml(wrong)}" data-right="${escapeHtml(right)}">${escapeHtml(withRo(right))} 통일</button>`;
     return `<div class="cand">
       <span>"${escapeHtml(c.wrong)}"(${c.wrong_count}회)와 "${escapeHtml(c.right)}"(${c.right_count}회${c.from_hint ? " · 용어 힌트" : ""})는 같은 말을 다르게 받아쓴 것으로 보입니다.</span>
-      <div class="pair">${btn(c.wrong, c.right)}${c.from_hint ? "" : btn(c.right, c.wrong)}<button type="button" class="btn" data-dismiss="${escapeHtml(`${c.wrong}|${c.right}`)}">둘 다 맞음</button></div>
+      <div class="pair">${btn(c.wrong, c.right)}${c.from_hint ? "" : btn(c.right, c.wrong)}<button type="button" class="btn" data-dismiss="${escapeHtml(candKey(job.id, c.wrong, c.right))}">둘 다 맞음</button></div>
     </div>`;
   }).join("");
   const warns = job.warnings.length ? `<ul>${job.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : "";
-  const hint = cands.length ? `<p class="in-help">맞는 쪽을 고르면 교정 사전에 넣습니다. 다 고른 뒤 "교정 적용해 다시 요약"을 누르세요.</p>` : "";
-  return `<div class="notice" role="status"><b>확인할 것 ${total}개</b>${hint}${rows}${warns}</div>`;
+  const hint = open ? `<p class="in-help">맞는 쪽을 고르면 교정 사전에 넣습니다. 다 고른 뒤 "교정 적용해 다시 요약"을 누르세요.</p>` : "";
+  const head = total ? `확인할 것 ${total}개` : `고른 교정 ${cands.length}개 — 다시 요약하면 적용됩니다`;
+  return `<div class="notice" role="status"><b>${head}</b>${hint}${rows}${warns}</div>`;
 }
 
 function renderResult(box, job) {
@@ -684,9 +718,8 @@ async function addCorrection(btn, box) {
       body: JSON.stringify({ wrong: btn.dataset.wrong, right: btn.dataset.right }),
     });
     fillSettingsForm();
-    row.querySelector(".pair").innerHTML = `<span>교정 사전에 넣었습니다: ${escapeHtml(btn.dataset.wrong)} → ${escapeHtml(btn.dataset.right)}</span>
-      <button type="button" class="btn" data-resummarize>교정 적용해 다시 요약</button>`;
-    bindResult(row, { id: currentJobId });
+    chosen.set(candKey(currentJobId, btn.dataset.wrong, btn.dataset.right), { wrong: btn.dataset.wrong, right: btn.dataset.right });
+    renderJob();
   } catch (ex) {
     $$("button", row).forEach((b) => { b.disabled = false; });
     const msg = $("#detail-msg", box);

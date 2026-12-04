@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sorimal 소리말</title>
-  <link rel="stylesheet" href="/static/style.css?v=ui-20261204c">
+  <link rel="stylesheet" href="/static/style.css?v=ui-20261204e">
 </head>
 <body>
 <div class="app">
@@ -47,6 +47,7 @@
             <p class="chip-row"><span class="kind">유튜브</span><b id="url-text"></b></p>
             <label class="check"><input id="rights" type="checkbox" aria-describedby="rights-err"> <span>본인 영상이거나 유튜브 이용약관상 허용되는 범위에서만 사용합니다.</span></label>
             <p class="err" id="rights-err" hidden>이용 범위를 확인해 체크해야 시작할 수 있습니다.</p>
+            <label class="check"><input id="use-captions" type="checkbox" checked> <span>유튜브 자막이 있으면 받아쓰지 않고 자막으로 요약 <small>(올린 사람 자막 → 없으면 자동 생성 자막 원래 언어)</small></span></label>
           </div>
 
           <div id="as-file" hidden>
@@ -323,6 +324,6 @@
   </div>
 </template>
 
-<script src="/static/app.js?v=ui-20261204c"></script>
+<script src="/static/app.js?v=ui-20261204e"></script>
 </body>
 </html>
