@@ -56,6 +56,19 @@ class TestAutoCorrect:
         text = "인간지능과 인공지능"
         assert _fix(text, ["인공지능"]) == (text, {})
 
+    def test_4음절_이상은_두_음절이_자모_하나씩_달라도_맞춘다(self):
+        text, applied = _fix("채치피티가 답했고 제기적 자기개선 이야기가 나왔다.", ["재귀적 자기개선"])
+        assert text == "ChatGPT가 답했고 재귀적 자기개선 이야기가 나왔다."
+        assert applied == {("채치피티", "ChatGPT"): 1, ("제기적 자기개선", "재귀적 자기개선"): 1}
+
+    def test_두_음절이_다를_때_첫소리가_다르면_그대로(self):
+        text = "잿치피티 라는 가게"
+        assert _fix(text) == (text, {})
+
+    def test_세_음절이_다르거나_3음절_용어면_두_음절_차이는_그대로(self):
+        text = "채치피치 그리고 보스턱"
+        assert _fix(text, ["포스텍"]) == (text, {})
+
     def test_바뀐_것이_없으면_같은_원문을_돌려준다(self):
         transcript = Transcript((Segment(0, 1, "오늘 날씨가 좋습니다."),))
         result = auto_correct(transcript, glossary_for(()))

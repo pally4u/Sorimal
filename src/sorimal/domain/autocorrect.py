@@ -6,6 +6,7 @@
 - 한글·영문이 섞인 표기: 읽기의 자모 거리 비율이 MIXED_MAX_RATIO 이하("채치 GPT", "최치 pt").
   지시어·부사("이 AI", "그 API", "또 LLM")가 섞이면 바꾸지 않는다.
 - 한글만인 표기: 음절 수가 같고 한 음절에서 자모 하나만 다를 때("부산 데이터 위커" → "부산데이터위크").
+  4음절 이상이면 두 음절까지 각각 자모 하나씩 달라도 맞춘다(첫소리는 같아야 한다, "채치피티" → "ChatGPT").
   영문 용어는 읽기가 4음절 이상일 때만 맞춘다("마이크"가 MICE(마이스)로 바뀌지 않게).
 - 영문만인 표기는 바꾸지 않는다(받아쓰기는 들은 약어를 그대로 적는 일이 많아 "CPU"를 "GPU"로 바꿀 위험이 크다).
 - 읽기가 용어집 읽기와 똑같은 표기("챗GPT", "오픈AI", "엔비디아")는 맞는 표기로 보고 그대로 둔다.
@@ -24,6 +25,7 @@ PREFIX_MAX_RATIO = 0.5  # 영문이 이미 바른 용어일 때 앞 한글과 �
 MAX_SPAN_WORDS = 3
 MIN_READING_SYLLABLES = 3
 MIN_LATIN_TERM_SYLLABLES_FOR_HANGUL = 4
+MIN_SYLLABLES_FOR_TWO_DIFFS = 4  # 이 음절 수 이상이면 두 음절이 달라도 맞춘다
 
 _HANGUL = re.compile(r"[가-힣]")
 _LATIN = re.compile(r"[A-Za-z]")
@@ -137,7 +139,13 @@ class _Matcher:
     def _match_hangul(self, compact: str) -> str | None:
         for reading, term in self.hangul_by_len.get(len(compact), ()):
             diffs = [(a, b) for a, b in zip(compact, reading) if a != b]
-            if len(diffs) == 1 and _syllable_distance(*diffs[0]) == 1:
+            if not diffs or any(_syllable_distance(a, b) != 1 for a, b in diffs):
+                continue
+            if len(diffs) == 1:
+                return term
+            # 긴 용어는 두 음절까지(각 자모 하나) 달라도 맞춘다("채치피티" → ChatGPT). 첫소리는 같아야 한다.
+            if (len(diffs) == 2 and len(compact) >= MIN_SYLLABLES_FOR_TWO_DIFFS
+                    and _jamo(compact[0])[0] == _jamo(reading[0])[0]):
                 return term
         return None
 
