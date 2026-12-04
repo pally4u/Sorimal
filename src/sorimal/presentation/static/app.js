@@ -63,7 +63,10 @@ function escapeHtml(s) {
 function renderMarkdown(md) {
   const out = [];
   let list = false;
-  const inline = (t) => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  // 사실 확인에서 걸린 항목 표시("(⚠ 원문 확인)" 등)는 눈에 띄게 그린다.
+  const inline = (t) => escapeHtml(t)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\(⚠ [^)]+\)/g, (m) => `<mark class="check-mark">${m}</mark>`);
   for (const raw of String(md || "").split("\n")) {
     const line = raw.trimEnd();
     const bullet = line.match(/^[-*•]\s+(.*)$/);

@@ -178,7 +178,8 @@ class TestJobService:
         assert transcriber.released == 1
         assert "decisions" in llm.schemas[0]["properties"] and "문서 유형: 회의" in llm.prompts[0]
         assert "## 안건별 논의" in job.summary.text
-        assert job.summary.stats["sections"] == 1 and job.summary.stats["calls"] == 2
+        # 구간 정리 + 구간 사실 확인 + 개요 + 개요 사실 확인
+        assert job.summary.stats["sections"] == 1 and job.summary.stats["calls"] == 4
 
     def test_긴_원문은_임베딩으로_구간을_나눈다(self, tmp_path):
         from fakes import FakeEmbedder, FakeEmbedderFactory

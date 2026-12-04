@@ -222,3 +222,53 @@ def parse_direct_transcript(raw: str) -> tuple[str, list[str]]:
         cut = body.find(SUMMARY_MARKER)  # 예전 형식처럼 요약을 덧붙였으면 버린다
         return (body[:cut] if cut != -1 else body).strip(), []
     return text, ["AI 응답에서 원문 표시 줄을 찾지 못해 응답 전체를 원문으로 썼습니다."]
+
+
+VERIFY_SYSTEM_PROMPT = (
+    "너는 요약 검수자다. 정리 항목이 원문과 정확히 맞는지만 본다. 문장을 다시 쓰거나 내용을 보태지 않는다. "
+    "근거는 원문에서 글자 그대로 복사한다."
+)
+
+
+def verify_prompt(*, source: str, claims: list[str], speakers: bool) -> str:
+    """정리 항목을 원문과 하나씩 대조하게 한다. 근거 인용은 코드가 원문에서 다시 찾는다."""
+    listed = "\n".join(f"{n}. {text}" for n, text in enumerate(claims, start=1))
+    who = (
+        "원문의 화자 표시를 보고 누가 한 말인지도 확인한다."
+        if speakers
+        else "원문에는 화자 표시가 없다. 묻는 사람(진행자·질문자)의 말과 답하는 사람의 말을 문맥으로 구분해, "
+        "질문자의 말이나 경험을 답한 사람(출연자·발표자)의 것으로 옮겼으면 wrong 이다."
+    )
+    return (
+        "아래 '정리 항목'을 '원문'과 하나씩 대조하라. 항목마다 다음을 JSON 으로 답한다.\n"
+        "- n: 항목 번호\n"
+        "- verdict: ok(원문이 그대로 뒷받침함) · wrong(원문과 다름 — 숫자·이름·누구의/무엇의 숫자인지·인과 관계·"
+        "서로 다른 내용을 한 문장으로 뒤섞음 등) · unsupported(원문에서 근거를 찾을 수 없음)\n"
+        "- evidence: 근거가 되는 원문 구절을 원문에서 글자 그대로 복사(20~80자). 근거가 없으면 \"\"\n"
+        "- reason: wrong·unsupported 이면 원문과 무엇이 다른지 한 문장, ok 이면 \"\"\n"
+        f"{who}\n"
+        "받아쓰기 오타를 바로잡은 표기 차이는 wrong 이 아니다. 내용이 맞는지만 본다.\n"
+        '형식: {"checks": [{"n": 1, "verdict": "ok", "evidence": "...", "reason": ""}]}\n\n'
+        f"<원문>\n{source}\n</원문>\n\n<정리 항목>\n{listed}\n</정리 항목>"
+    )
+
+
+CONTEXT_FIX_SYSTEM_PROMPT = (
+    "너는 음성 인식 원문의 오인식을 찾는 교정자다. 발음이 비슷해 다른 말로 잘못 적힌 낱말만 찾는다. "
+    "확실하지 않으면 내지 않는다. 말버릇·띄어쓰기·문법·문체는 고치지 않는다."
+)
+
+
+def context_fix_prompt(text: str, terms: tuple[str, ...] = ()) -> str:
+    known = f"이 영상에 나오는 용어(바른 표기): {', '.join(terms)}\n" if terms else ""
+    return (
+        "다음은 유튜브 자동 생성 자막(음성 인식) 원문의 일부다. 발음이 비슷해 잘못 인식된 낱말을 문맥으로 찾아라. "
+        "주로 전문용어·외래어·제품명·기관명, 그리고 문맥에 맞지 않는 흔한 낱말이다"
+        "(예: '캐신 기능' → '캐싱 기능', '동치성' → '동시성').\n"
+        "- wrong: 원문에 나온 표기 그대로(조사는 빼고, 원문에서 찾을 수 있어야 한다)\n"
+        "- right: 원래 말의 바른 표기(영문 제품명은 영문 공식 표기)\n"
+        "- 문맥상 확실한 것만. 없으면 빈 배열.\n"
+        f"{known}"
+        '형식: {"fixes": [{"wrong": "...", "right": "..."}]}\n\n'
+        f"<원문>\n{text}\n</원문>"
+    )

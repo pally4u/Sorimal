@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..domain.autocorrect import auto_correct
+from ..domain.captions import tidy_caption_segments
 from ..domain.corrections import apply_corrections, describe_counts
 from ..domain.document import DEFAULT_DOCUMENT_TYPE, DocumentType
 from ..domain.errors import DomainError
@@ -21,6 +22,7 @@ from ..domain.settings import Settings
 from ..domain.speakers import assign_speakers
 from ..domain.transcript_check import check_transcript
 from ..domain.term_discovery import TERM_SCHEMA, find_suspect_groups, parse_term, verified_rules
+from ..domain.context_fix import FIX_SCHEMA, apply_in_chunk, chunks, parse_fixes, rejection
 from ..domain.variants import find_variants
 from .document_summarizer import DocumentSummarizer
 from .errors import ApplicationError, DownloadError, LlmError, NotFoundError, TranscribeError
@@ -38,7 +40,15 @@ from .ports import (
     TranscribeOptions,
     Transcriber,
 )
-from .prompts import DIRECT_SYSTEM_PROMPT, TERM_SYSTEM_PROMPT, direct_audio_prompt, parse_direct_transcript, term_prompt
+from .prompts import (
+    CONTEXT_FIX_SYSTEM_PROMPT,
+    DIRECT_SYSTEM_PROMPT,
+    TERM_SYSTEM_PROMPT,
+    context_fix_prompt,
+    direct_audio_prompt,
+    parse_direct_transcript,
+    term_prompt,
+)
 
 log = logging.getLogger(__name__)
 
@@ -296,7 +306,8 @@ class JobService:
             job.note(f"자막: {_no_caption_reason(lookup.languages, lookup.auto_languages)} 음성을 받아썼습니다.")
             return None
         kind = "올린 사람이 만든 자막" if lookup.source is CaptionSource.UPLOADER else "자동 생성 자막"
-        transcript = Transcript(lookup.segments, language=lookup.language, duration=lookup.duration)
+        tidy = tidy_caption_segments(lookup.segments)
+        transcript = Transcript(tidy.segments, language=lookup.language, duration=lookup.duration)
         if transcript.is_empty:
             job.warn(f"자막: 유튜브 {kind}({lookup.language})을 읽었지만 글이 0줄이라 음성을 받아썼습니다.")
             return None
@@ -306,6 +317,13 @@ class JobService:
         job.caption_source = lookup.source
         job.engine = f"유튜브 {kind} ({lookup.language})"
         job.note(f"자막: 유튜브 {kind}({lookup.language}, {len(lookup.segments)}줄)로 요약했습니다 — 음성은 받아쓰지 않았습니다.")
+        removed = []
+        if tidy.sound_tags:
+            removed.append(f"소리 표시([음악]·[웃음] 등) {tidy.sound_tags}개")
+        if tidy.noise_tokens:
+            removed.append(f"다른 문자 잡음 {tidy.noise_tokens}개")
+        dropped = f"{'·'.join(removed)}를 빼고 " if removed else ""
+        job.note(f"자막: {dropped}끊긴 조각 {tidy.pieces}줄을 문장 {len(tidy.segments)}줄로 이었습니다.")
         return _Prepared(None, extract_terms(info.title, info.description, info.chapters), transcript)
 
     @staticmethod
@@ -388,6 +406,8 @@ class JobService:
         else:
             transcript = self._apply_glossary(job, transcript, settings)
             transcript = self._discover_terms(job, transcript, settings)
+            if job.caption_source is CaptionSource.AUTO:
+                transcript = self._fix_in_context(job, transcript, settings)
         if transcript is not original:
             job.raw_transcript = original
         for warning in check_transcript(transcript):
@@ -461,6 +481,52 @@ class JobService:
         )
         return result.transcript
 
+    def _fix_in_context(self, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
+        """자동 생성 자막의 한두 번 나온 오인식을 문맥으로 찾는다. 모델은 후보만, 확정은 발음 검증(domain.context_fix)."""
+        parts = chunks(transcript)
+        if not parts:
+            return transcript
+        whole = transcript.plain_text()
+        known = (*job.terms, *settings.glossary)
+        llm = self._llm_factory.text_llm(settings.llm)
+        counts: dict[str, int] = {}
+        rights: dict[str, str] = {}
+        failed = rejected = 0
+        for n, chunk in enumerate(parts, 1):
+            job.report_stage_progress((n - 1) / len(parts), f"문맥으로 오인식을 찾는 중 ({n}/{len(parts)})")
+            try:
+                raw = llm.complete_json(CONTEXT_FIX_SYSTEM_PROMPT, context_fix_prompt(chunk.text, job.terms), FIX_SCHEMA)
+            except LlmError as exc:
+                failed += 1
+                log.warning("문맥 교정 LLM 호출 실패: %s", exc)
+                continue
+            fixes = parse_fixes(raw)
+            accepted = tuple(f for f in fixes if rejection(f, chunk.text, whole, known) is None)
+            rejected += len(fixes) - len(accepted)
+            transcript, changed = apply_in_chunk(transcript, chunk, accepted)
+            for fix in accepted:
+                if fix.wrong in changed:
+                    counts[fix.wrong] = counts.get(fix.wrong, 0) + changed.pop(fix.wrong)
+                    rights[fix.wrong] = fix.right
+        if failed:
+            job.warn(f"문맥 교정: 원문 묶음 {len(parts)}개 중 {failed}개는 LLM 응답을 받지 못해 건너뛰었습니다.")
+        skipped = (
+            f" 발음이 멀거나, 바른 표기가 원문·용어집에 없거나, 자주 나오는 표기라 받아들이지 않은 후보 {rejected}개는 그대로 뒀습니다."
+            if rejected
+            else ""
+        )
+        if not counts:
+            job.note(f"문맥 교정: 원문 묶음 {len(parts)}개를 LLM 에 물었지만 바꾼 곳은 0곳입니다.{skipped}")
+            return transcript
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        shown = ", ".join(f"{w} → {rights[w]} {c}곳" for w, c in top[:MAX_NOTED_CORRECTIONS])
+        more = f" 외 {len(top) - MAX_NOTED_CORRECTIONS}가지" if len(top) > MAX_NOTED_CORRECTIONS else ""
+        job.note(
+            f"문맥 교정: 자동 생성 자막의 오인식 {sum(counts.values())}곳을 바꿨습니다({shown}{more}).{skipped} "
+            "발음이 가까운 것만 그 부분에서 바꿨습니다. 잘못 바뀐 것은 교정 전 원문에서 확인하세요."
+        )
+        return transcript
+
     def _summarize(self, job: Job, transcript: Transcript, settings: Settings) -> None:
         if job.status is not JobStatus.SUMMARIZING:
             job.advance(JobStatus.SUMMARIZING, "요약 중")
@@ -473,6 +539,7 @@ class JobService:
             doc_type=job.doc_type,
             budget=budget,
             embedder=self._embedder(job, settings),
+            from_captions=job.from_captions,
         )
         outcome = summarizer.summarize(transcript, job.title, self._progress(job))
         for warning in outcome.warnings:

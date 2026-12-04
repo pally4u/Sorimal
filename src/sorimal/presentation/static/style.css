@@ -239,3 +239,6 @@ ol.steps li { margin-bottom: 10px; }
   .set-sec { padding: 16px; }
   .two { grid-template-columns: 1fr; }
 }
+
+/* 사실 확인에서 걸린 요약 항목 표시 */
+.check-mark { background: transparent; color: var(--warn, #b45309); font-size: 0.9em; font-weight: 600; white-space: nowrap; }

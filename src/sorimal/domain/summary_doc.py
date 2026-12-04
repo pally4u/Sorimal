@@ -84,6 +84,7 @@ class DocumentMeta:
     duration_seconds: float | None
     transcript_chars: int
     model: str
+    from_captions: bool = False  # 원문이 유튜브 자막이면 '받아쓴 글자' 대신 '자막 글자'
 
 
 # ---------- JSON 스키마 (Ollama format, 프롬프트 예시에 쓴다) ----------
@@ -264,6 +265,12 @@ def _part(section_index: int, section_count: int) -> int:
 
 
 _NUMBER = re.compile(r"\d[\d,.]*\d|\d")
+_SPACED_THOUSANDS = re.compile(r"(\d),\s+(\d{3})(?!\d)")
+
+
+def join_spaced_thousands(text: str) -> str:
+    """자막은 '2억 3, 400만'처럼 쉼표 뒤를 띄운다. 숫자를 읽기 전에 '3,400'으로 붙인다."""
+    return _SPACED_THOUSANDS.sub(r"\1,\2", text)
 _LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9&+\-]*[A-Za-z0-9]")
 
 
@@ -272,7 +279,7 @@ def unverified_terms(values: list[str], source: str, language: str) -> list[str]
 
     영어 요약은 낱말 전체가 영문이라 숫자만 본다.
     """
-    plain = source.replace(",", "")
+    plain = join_spaced_thousands(source).replace(",", "")
     lowered = source.lower()
     found: list[str] = []
     for value in values:
@@ -319,7 +326,8 @@ def _meta_line(doc_type: DocumentType, language: str, meta: DocumentMeta, sectio
     parts = [f"{heading('meta.type', language)} {type_label(doc_type, language)}"]
     if meta.duration_seconds:
         parts.append(f"{heading('meta.duration', language)} {_duration(meta.duration_seconds)}")
-    parts.append(f"{heading('meta.chars', language)} {meta.transcript_chars:,}")
+    chars_key = 'meta.chars.captions' if meta.from_captions else 'meta.chars'
+    parts.append(f"{heading(chars_key, language)} {meta.transcript_chars:,}")
     parts.append(f"{heading('meta.sections', language)} {section_count}")
     parts.append(f"{heading('meta.model', language)} {meta.model}")
     return "> " + " · ".join(parts)

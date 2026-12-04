@@ -7,6 +7,8 @@
 - 커버리지: 핵심 내용이 앞·중간·뒤를 고루 다루지 않으면 한 번 다시 요청
 - 수치·영문 대조: 원문에 없는 숫자·영문 낱말을 경고로 보여 준다
 - 질의응답·수치 거르기: 원문에 없는 질문, 근거 없는 수치 항목을 빼고 건수를 경고로 남긴다(domain.screening)
+- 사실 확인: 구간마다 요점·수치·결론을 원문과 대조시키고(근거 인용 포함), 코드가 인용·숫자를 원문에서 다시 찾는다.
+  걸린 항목은 빼지 않고 '원문 확인' 표시를 붙이고 목록을 경고로 남긴다(domain.fact_check). 개요도 같은 방식으로 본다
 분량 목표는 두지 않는다(채우려고 지어내게 하지 않는다). 분량 비율은 지표로만 남긴다.
 """
 from __future__ import annotations
@@ -17,7 +19,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
-from ..domain.document import DocumentType, type_label
+from ..domain.document import DocumentType, heading, type_label
+from ..domain.fact_check import (
+    VERIFY_SCHEMA,
+    Flag,
+    judge,
+    mark_overview,
+    mark_section,
+    merge_flags,
+    overview_claims,
+    propagated,
+    section_claims,
+)
 from ..domain.language import LanguageCheck, check_language
 from ..domain.models import Transcript
 from ..domain.screening import screen_section
@@ -59,11 +72,15 @@ from .prompts import (
     section_prompt,
     system_prompt,
     thin_recheck_prompt,
+    VERIFY_SYSTEM_PROMPT,
+    verify_prompt,
 )
 
 # 응답이 지정 언어가 아니면 최대 이만큼 더 호출한다: 고쳐 쓰기 → 같은 지시로 다시 요청 → 고쳐 쓰기.
 LANGUAGE_FIX_STEPS = ("rewrite", "retry", "rewrite")
 MAX_LISTED_TERMS = 8
+MAX_LISTED_FLAGS = 5
+FLAG_EXCERPT_CHARS = 40
 DIGEST_POINTS_WHEN_LONG = 2  # 개요 입력이 길면 구간마다 요점을 이만큼만 넣는다
 
 T = TypeVar("T", SectionNotes, Overview)
@@ -108,6 +125,10 @@ class _Counters:
     thin_improved: int = 0
     dropped_qa: int = 0
     dropped_facts: int = 0
+    verify_checked: int = 0
+    verify_unchecked: int = 0
+    verify_failed: int = 0  # 사실 확인 호출이 실패하거나 형식을 못 맞춘 묶음 수
+    flags: list[Flag] = field(default_factory=list)
 
 
 class DocumentSummarizer:
@@ -119,12 +140,14 @@ class DocumentSummarizer:
         doc_type: DocumentType,
         budget: SectionBudget,
         embedder: Embedder | None = None,
+        from_captions: bool = False,
     ) -> None:
         self._llm = llm
         self._language = language
         self._doc_type = doc_type
         self._budget = budget
         self._embedder = embedder
+        self._from_captions = from_captions
         self._c = _Counters()
 
     def summarize(self, transcript: Transcript, title: str | None, progress: ProgressCallback) -> SummaryOutcome:
@@ -147,8 +170,11 @@ class DocumentSummarizer:
 
         progress(0.88, "개요를 만드는 중")
         overview, coverage_warning = self._overview(notes, title)
+        if overview is not None:
+            progress(0.95, "개요 사실 확인 중")
+            overview = self._verify_overview(overview, notes)
 
-        meta = DocumentMeta(title, transcript.duration, len(source), self._llm.model)
+        meta = DocumentMeta(title, transcript.duration, len(source), self._llm.model, self._from_captions)
         text = render_document(self._doc_type, self._language, meta, overview, notes)
 
         warnings += self._warnings()
@@ -218,10 +244,48 @@ class DocumentSummarizer:
             if again is not None and len(again.points) > len(notes.points):
                 self._c.thin_improved += 1
                 notes = again
-        screened = screen_section(notes, f"{section.context}\n{section.text}", title)
+        source = f"{section.context}\n{section.text}"
+        screened = screen_section(notes, source, title)
         self._c.dropped_qa += screened.dropped_qa
         self._c.dropped_facts += screened.dropped_facts
-        return replace(screened.notes, speaker=section.speaker or "")
+        checked = self._verify_section(screened.notes, source, speakers)
+        return replace(checked, speaker=section.speaker or "")
+
+    # ---------- 사실 확인 ----------
+
+    def _verify_section(self, notes: SectionNotes, source: str, speakers: bool) -> SectionNotes:
+        claims = section_claims(notes)
+        if not claims:
+            return notes
+        flags = self._verify(claims, source, speakers)
+        return mark_section(notes, flags, self._mark) if flags else notes
+
+    def _verify_overview(self, overview: Overview, notes: list[SectionNotes]) -> Overview:
+        claims = overview_claims(overview)
+        if not claims:
+            return overview
+        section_flags = [f.claim.text for f in self._c.flags]
+        flags = merge_flags(propagated(claims, section_flags), self._verify(claims, _digest(notes, None), False))
+        return mark_overview(overview, flags, self._mark) if flags else overview
+
+    def _verify(self, claims, source: str, speakers: bool) -> tuple[Flag, ...]:
+        """모델에게 대조시키고 코드가 판정한다. 호출이 실패해도 요약은 계속한다(그 항목은 확인 불가로 센다)."""
+        prompt = verify_prompt(source=source, claims=[c.text for c in claims], speakers=speakers)
+        self._c.calls += 1
+        try:
+            data = extract_json(self._llm.complete_json(VERIFY_SYSTEM_PROMPT, prompt, VERIFY_SCHEMA) or "")
+        except (LlmError, SchemaError):
+            self._c.verify_failed += 1
+            data = None
+        result = judge(claims, data, source)
+        self._c.verify_checked += result.checked
+        self._c.verify_unchecked += result.unchecked
+        self._c.flags.extend(result.flags)
+        return result.flags
+
+    @property
+    def _mark(self) -> str:
+        return heading("check.mark", self._language)
 
     # ---------- 개요 ----------
 
@@ -350,6 +414,19 @@ class DocumentSummarizer:
             )
         if c.thin_rechecked:
             out.append(f"요점이 적은 긴 구간 재확인 {c.thin_rechecked}건(요점이 늘어난 구간 {c.thin_improved}건).")
+        total = c.verify_checked + c.verify_unchecked
+        if c.flags:
+            listed = "; ".join(f"'{_excerpt(f.claim.text)}' — {f.reason}" for f in c.flags[:MAX_LISTED_FLAGS])
+            more = f" 외 {len(c.flags) - MAX_LISTED_FLAGS}건" if len(c.flags) > MAX_LISTED_FLAGS else ""
+            out.append(
+                f"사실 확인: 항목 {total}개 중 {len(c.flags)}개가 원문과 다르거나 근거를 찾지 못해 "
+                f"'{heading('check.mark', self._language)}' 표시를 붙였습니다 — {listed}{more}. 원문과 대조하세요."
+            )
+        if c.verify_unchecked:
+            out.append(
+                f"사실 확인 불가: 항목 {c.verify_unchecked}개는 대조 결과를 받지 못했습니다"
+                f"(호출 실패·형식 오류 {c.verify_failed}건). 숫자만 코드로 대조했습니다."
+            )
         if c.dropped_qa or c.dropped_facts:
             out.append(
                 f"원문 대조로 질의응답 {c.dropped_qa}건, 수치 항목 {c.dropped_facts}건을 뺐습니다"
@@ -365,6 +442,11 @@ def _digest(notes: list[SectionNotes], points_limit: int | None) -> str:
         points = note.points if points_limit is None else note.points[:points_limit]
         lines += [f"- {p}" for p in points]
     return "\n".join(lines)
+
+
+def _excerpt(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= FLAG_EXCERPT_CHARS else text[:FLAG_EXCERPT_CHARS] + "…"
 
 
 def _score(check: LanguageCheck) -> tuple[float, float]:

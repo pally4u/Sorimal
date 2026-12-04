@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sorimal.application.prompts import VERIFY_SYSTEM_PROMPT
 from fakes import (
     FakeDiarizer,
     FakeDownloader,
@@ -16,6 +17,7 @@ from fakes import (
     MemorySettingsRepo,
     TmpStore,
     default_json_answer,
+    special_answer,
 )
 from sorimal.application.document_summarizer import LANGUAGE_FIX_STEPS, DocumentSummarizer
 from sorimal.application.jobs import CreateJobCommand, JobService
@@ -50,6 +52,9 @@ class ScriptedLlm:
     def complete_json(self, system: str, prompt: str, schema: dict) -> str:
         self.systems.append(system)
         self.prompts.append(prompt)
+        special = special_answer(schema, prompt)
+        if special is not None:
+            return special
         if "one_line" in schema["properties"]:
             return self.overview or default_json_answer(schema)
         return self.answers.pop(0)
@@ -69,7 +74,7 @@ def _run(llm, language="ko"):
 def test_좋은_응답은_추가_호출이_없다():
     llm = ScriptedLlm([GOOD])
     out = _run(llm)
-    assert len(llm.prompts) == 2 and out.warnings == []
+    assert len(llm.prompts) == 4 and out.warnings == []  # 구간·개요와 각각의 사실 확인
 
 
 def test_샌_응답은_고쳐_쓰게_하고_드러낸다():
@@ -90,7 +95,7 @@ def test_두_번째_단계는_원래_지시를_다시_보낸다():
 def test_끝내_못_고치면_가장_나은_결과를_쓰고_경고():
     llm = ScriptedLlm([CHINESE, MIXED, CHINESE, CHINESE])
     out = _run(llm)
-    assert len(llm.prompts) == 1 + len(LANGUAGE_FIX_STEPS) + 1  # 구간 + 교정 3 + 개요
+    assert len(llm.prompts) == 1 + len(LANGUAGE_FIX_STEPS) + 1 + 2  # 구간 + 교정 3 + 개요 + 사실 확인 2
     assert "인공지能" in out.text  # 한글이 조금이라도 있는 쪽이 낫다
     assert any(w.startswith("요약 언어 교정 실패 1건") and "한자(중국어)" in w for w in out.warnings)
 
@@ -126,7 +131,8 @@ def test_모든_호출에_시스템_지시를_보낸다():
     out = DocumentSummarizer(llm, language="ja", doc_type=DocumentType.GENERAL, budget=SectionBudget(4000, 800)).summarize(
         TRANSCRIPT, None, _noop
     )
-    assert len(llm.systems) == 2 and all("出力言語：日本語" in s for s in llm.systems)
+    main = [s for s in llm.systems if s != VERIFY_SYSTEM_PROMPT]  # 사실 확인은 판정만 하므로 출력 언어 규칙이 없다
+    assert len(main) == 2 and all("出力言語：日本語" in s for s in main)
     assert "## 一行要約" in out.text and "## 流れ別の詳細" in out.text
 
 

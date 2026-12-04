@@ -123,6 +123,25 @@ class FakeDiarizer:
         return list(self.turns)
 
 
+def verify_ok_answer(prompt: str) -> str:
+    """사실 확인 요청에 모든 항목을 ok 로, 근거는 원문 앞부분 그대로 답한다."""
+    source = prompt.split("<원문>\n", 1)[1].split("\n</원문>", 1)[0]
+    items = prompt.split("<정리 항목>\n", 1)[1].split("\n</정리 항목>", 1)[0].splitlines()
+    evidence = source.strip()[:30]
+    checks = [{"n": n, "verdict": "ok", "evidence": evidence, "reason": ""} for n in range(1, len(items) + 1)]
+    return json.dumps({"checks": checks}, ensure_ascii=False)
+
+
+def special_answer(schema: dict, prompt: str) -> str | None:
+    """사실 확인·문맥 교정처럼 순서와 상관없는 보조 호출의 기본 응답. 해당 없으면 None."""
+    props = schema.get("properties", {})
+    if "checks" in props:
+        return verify_ok_answer(prompt)
+    if "fixes" in props:
+        return json.dumps({"fixes": []})
+    return None
+
+
 def default_json_answer(schema: dict) -> str:
     """스키마에 맞는 최소 응답. 개요 스키마면 개요, 아니면 구간 정리."""
     props = schema.get("properties", {})
@@ -156,6 +175,9 @@ class FakeLlm:
         self.schemas.append(schema)
         if self.error is not None:
             raise self.error
+        special = special_answer(schema, prompt)
+        if special is not None:
+            return special
         return self.json_answer if self.json_answer is not None else default_json_answer(schema)
 
     def analyze_audio(self, audio: Path, system: str, prompt: str) -> str:

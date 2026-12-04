@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from fakes import FakeEmbedder, default_json_answer
+from fakes import FakeEmbedder, default_json_answer, special_answer
 from sorimal.application.document_summarizer import DocumentSummarizer, extract_json
 from sorimal.application.errors import EmbeddingError, LlmError
 from sorimal.domain.document import DocumentType
@@ -34,6 +34,9 @@ class RouterLlm:
 
     def complete_json(self, system: str, prompt: str, schema: dict) -> str:
         self.prompts.append(prompt)
+        special = special_answer(schema, prompt)
+        if special is not None:
+            return special
         fn = self.overview if "one_line" in schema["properties"] else self.section
         return fn(prompt) if fn else default_json_answer(schema)
 
@@ -66,10 +69,12 @@ def _overview_all(prompt: str) -> str:
 
 
 class TestPipeline:
-    def test_짧은_원문은_구간_하나와_개요로_2번_호출(self):
+    def test_짧은_원문은_구간_하나와_개요에_사실_확인까지_4번_호출(self):
         llm = RouterLlm()
         out = _summarizer(llm).summarize(_short(), "실적 발표", _noop)
-        assert len(llm.prompts) == 2 and out.stats.calls == 2 and out.stats.sections == 1
+        # 구간 정리 → 구간 사실 확인 → 개요 → 개요 사실 확인
+        assert len(llm.prompts) == 4 and out.stats.calls == 4 and out.stats.sections == 1
+        assert "<정리 항목>" in llm.prompts[1] and "<정리 항목>" in llm.prompts[3]
         assert out.stats.boundary == "한 구간"
         assert out.text.startswith("# 실적 발표\n\n> 문서 유형 일반 영상 · 원본 길이 0:05")
         assert "## 한 줄 요약\n테스트 요약" in out.text and "### 1. 인사" in out.text
@@ -186,7 +191,7 @@ class TestPipeline:
     def test_유형별_필드를_요청한다(self):
         llm = RouterLlm()
         out = _summarizer(llm, doc_type=DocumentType.INTERVIEW).summarize(_short(), None, _noop)
-        assert '"follow_ups": []' in llm.prompts[0] and "purpose:" in llm.prompts[1]
+        assert '"follow_ups": []' in llm.prompts[0] and "purpose:" in llm.prompts[2]  # [1] 은 구간 사실 확인
         assert "문서 유형 인터뷰·통화" in out.text
 
     def test_빈_원문은_실패(self):
