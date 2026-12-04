@@ -38,7 +38,7 @@ class Estimate:
 
 def planned_stages(job: Job) -> tuple[JobStatus, ...]:
     """이 작업이 지나갈 단계(순서대로)."""
-    if job.based_on is not None:  # 다시 요약: 받아쓰기 없이 원문 준비 → 교정 → 요약
+    if job.based_on is not None or job.from_captions:  # 다시 요약·유튜브 자막: 받아쓰기 없이 원문 준비 → 교정 → 요약
         return (JobStatus.PREPARING, JobStatus.CORRECTING, JobStatus.SUMMARIZING)
     stages = [JobStatus.PREPARING, JobStatus.TRANSCRIBING]
     if job.diarize and job.mode is ProcessingMode.WHISPER:
@@ -74,7 +74,9 @@ def timeline(job: Job, now: datetime) -> list[StageView]:
 def stage_key(job: Job, status: JobStatus) -> str:
     """속도 기록을 묶는 이름. 준비는 유튜브/파일, 받아쓰기는 Whisper/AI 직접이 속도가 크게 달라 나눈다."""
     if status is JobStatus.PREPARING:
-        return f"preparing:{'resummary' if job.based_on else job.source_type.value}"
+        if job.based_on:
+            return "preparing:resummary"
+        return f"preparing:{job.source_type.value}{'_captions' if job.from_captions else ''}"  # 자막은 오디오보다 훨씬 빠르다
     if status is JobStatus.TRANSCRIBING:
         return f"transcribing:{job.mode.value}"
     return status.value

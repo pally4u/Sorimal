@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..domain.eta import StageSample
-from ..domain.models import Job, SpeakerTurn, Transcript
+from ..domain.models import CaptionSource, Job, Segment, SpeakerTurn, Transcript
 from ..domain.providers import ProviderKind
 from ..domain.settings import LlmSettings, Settings, WhisperDevice, WhisperSpeed
 
@@ -33,8 +33,25 @@ class DownloadedAudio:
     duration: float | None = None  # 영상 길이(초). 모르면 None
 
 
+@dataclass(frozen=True)
+class CaptionLookup:
+    """유튜브 자막 확인 결과. segments 가 있으면 받아쓰기 대신 쓴다."""
+
+    info: VideoInfo
+    duration: float | None = None
+    language: str | None = None  # 고른 자막 언어. 맞는 자막이 없으면 None
+    source: CaptionSource | None = None  # 고른 자막의 출처(올린 사람 / 자동 생성)
+    segments: tuple[Segment, ...] = ()
+    languages: tuple[str, ...] = ()  # 올린 사람이 만든 자막 언어 전부
+    auto_languages: tuple[str, ...] = ()  # 자동 생성 자막의 원래 언어 트랙(번역 트랙 제외)
+
+
 class AudioDownloader(Protocol):
     def download(self, url: str, workdir: Path, progress: ProgressCallback) -> DownloadedAudio: ...
+
+    def captions(self, url: str, language: str | None) -> CaptionLookup:
+        """오디오는 받지 않고 영상 정보와, 영상 언어에 맞는 자막(올린 사람 → 자동 생성 원래 언어)을 가져온다."""
+        ...
 
     def info(self, url: str) -> VideoInfo:
         """오디오는 받지 않고 영상 정보만 가져온다."""

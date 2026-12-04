@@ -245,7 +245,8 @@ class TestTermsFlow:
         assert job.status is JobStatus.DONE, job.error
         expected = ("ChatGPT", "최민호 교수", "Anthropic", "BUSAN DATA WEEK 2026", "부산데이터위크")
         assert transcriber.calls[0].hotwords == expected and job.terms == expected
-        assert job.notes[0] == "용어 힌트 5개를 받아쓰기에 넣었습니다(직접 입력 2개, 교정 사전 1개, 유튜브 정보 2개)."
+        # 앞에는 "자막이 없어 음성을 받아썼다"는 기록이 온다(자막 확인이 먼저)
+        assert "용어 힌트 5개를 받아쓰기에 넣었습니다(직접 입력 2개, 교정 사전 1개, 유튜브 정보 2개)." in job.notes
 
     def test_용어가_없으면_힌트도_기록도_없다(self, tmp_path):
         transcriber = FakeTranscriber(PLAIN)

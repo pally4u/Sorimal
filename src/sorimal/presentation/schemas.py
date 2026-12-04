@@ -147,6 +147,8 @@ class JobSummaryOut(BaseModel):
     warnings: list[str]
     notes: list[str]
     engine: str | None
+    from_captions: bool
+    caption_source: str | None
     based_on: str | None
     created_at: datetime
     updated_at: datetime
@@ -176,6 +178,8 @@ class JobSummaryOut(BaseModel):
             warnings=list(job.warnings),
             notes=list(job.notes),
             engine=job.engine,
+            from_captions=job.from_captions,
+            caption_source=job.caption_source.value if job.caption_source else None,
             based_on=job.based_on,
             created_at=job.created_at,
             updated_at=job.updated_at,

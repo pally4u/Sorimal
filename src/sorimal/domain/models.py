@@ -15,6 +15,13 @@ class SourceType(str, Enum):
     AUDIO_FILE = "audio_file"
 
 
+class CaptionSource(str, Enum):
+    """받아쓰기 대신 쓴 유튜브 자막의 출처."""
+
+    UPLOADER = "uploader"  # 올린 사람이 만든 자막 — 사람이 쓴 글
+    AUTO = "auto"  # 유튜브 자동 생성 자막(원래 언어) — 유튜브의 음성 인식 결과
+
+
 class ProcessingMode(str, Enum):
     WHISPER = "whisper"  # 로컬 Whisper 로 받아쓴 뒤 텍스트를 요약
     AI_DIRECT = "ai_direct"  # 음성을 AI 에 직접 보내 받아쓰기·요약을 한 번에
@@ -165,6 +172,7 @@ class Job:
     based_on: str | None = None  # 다시 요약한 작업이면 원래 작업 ID
     summary: Summary | None = None
     engine: str | None = None  # 받아쓰기에 실제로 쓴 엔진·장치 (예: "faster-whisper large-v3-turbo / cuda")
+    caption_source: CaptionSource | None = None  # 받아쓰기 대신 유튜브 자막을 원문으로 썼으면 그 출처
     media_seconds: float | None = None  # 원본 음성 길이. 유튜브 정보나 받아쓰기 결과에서 알게 된다
     stages: list[StageRecord] = field(default_factory=list)  # 지나간 단계와 걸린 시간
     stage_fraction: float = 0.0  # 지금 단계 안에서의 진행률(0~1)
@@ -194,6 +202,10 @@ class Job:
             num_speakers=num_speakers,
             doc_type=doc_type,
         )
+
+    @property
+    def from_captions(self) -> bool:
+        return self.caption_source is not None
 
     # ---- 상태 전이 ----
     def advance(self, status: JobStatus, message: str) -> None:

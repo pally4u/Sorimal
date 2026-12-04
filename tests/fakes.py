@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sorimal.application.ports import DownloadedAudio, EmbeddingStatus, TranscribeOptions, TranscriptionResult, VideoInfo
+from sorimal.application.ports import CaptionLookup, DownloadedAudio, EmbeddingStatus, TranscribeOptions, TranscriptionResult, VideoInfo
 from sorimal.domain.models import Job, Segment, SpeakerTurn, Transcript
 from sorimal.domain.providers import ProviderKind
 from sorimal.domain.settings import LlmSettings, Settings, default_settings
@@ -44,12 +44,24 @@ class ImmediateRunner:
 
 
 class FakeDownloader:
-    def __init__(self, title: str = "테스트 영상", description: str | None = None, chapters: tuple[str, ...] = ()) -> None:
+    """기본은 올린 사람 자막이 없는 영상. captions 를 주면 그 자막이 있는 영상."""
+
+    def __init__(
+        self,
+        title: str = "테스트 영상",
+        description: str | None = None,
+        chapters: tuple[str, ...] = (),
+        captions: CaptionLookup | None = None,
+        caption_error: Exception | None = None,
+    ) -> None:
         self.calls: list[str] = []
         self.info_calls: list[str] = []
+        self.caption_calls: list[tuple[str, str | None]] = []
         self.title = title
         self.description = description
         self.chapters = chapters
+        self.caption_lookup = captions
+        self.caption_error = caption_error
 
     def download(self, url, workdir: Path, progress) -> DownloadedAudio:
         self.calls.append(url)
@@ -61,6 +73,12 @@ class FakeDownloader:
     def info(self, url) -> VideoInfo:
         self.info_calls.append(url)
         return VideoInfo(self.title, self.description, self.chapters)
+
+    def captions(self, url, language) -> CaptionLookup:
+        self.caption_calls.append((url, language))
+        if self.caption_error is not None:
+            raise self.caption_error
+        return self.caption_lookup or CaptionLookup(info=VideoInfo(self.title, self.description, self.chapters))
 
 
 class FakeTranscriber:

@@ -13,7 +13,7 @@ from ..domain.errors import DomainError
 from ..domain.eta import Estimate, estimate_for_media, estimate_remaining, stage_samples
 from ..domain.glossary import glossary_for
 from ..domain.hints import extract_terms, merge_terms, parse_terms
-from ..domain.models import Job, JobStatus, ProcessingMode, SourceType, Summary, Transcript, now_utc
+from ..domain.models import CaptionSource, Job, JobStatus, ProcessingMode, SourceType, Summary, Transcript, now_utc
 from ..domain.policy import ensure_audio_filename, is_youtube_url, validate_job_request
 from ..domain.providers import ProviderKind
 from ..domain.segmentation import section_budget
@@ -23,7 +23,7 @@ from ..domain.transcript_check import check_transcript
 from ..domain.term_discovery import TERM_SCHEMA, find_suspect_groups, parse_term, verified_rules
 from ..domain.variants import find_variants
 from .document_summarizer import DocumentSummarizer
-from .errors import ApplicationError, LlmError, NotFoundError, TranscribeError
+from .errors import ApplicationError, DownloadError, LlmError, NotFoundError, TranscribeError
 from .ports import (
     AudioDownloader,
     Diarizer,
@@ -55,12 +55,26 @@ class CreateJobCommand:
     rights_confirmed: bool = False
     doc_type: DocumentType = DEFAULT_DOCUMENT_TYPE
     terms_text: str = ""  # 사용자가 넣은 고유명사·용어(줄바꿈·쉼표로 구분)
+    use_captions: bool = True  # 유튜브 자막(올린 사람 → 자동 생성 원래 언어)이 있으면 받아쓰기 대신 쓴다
 
 
 @dataclass(frozen=True)
 class _Prepared:
-    audio: Path
+    audio: Path | None  # 자막을 쓰면 오디오를 받지 않는다
     auto_terms: tuple[str, ...] = ()
+    transcript: Transcript | None = None  # 유튜브 자막에서 만든 원문
+
+
+def _no_caption_reason(uploader: tuple[str, ...], auto: tuple[str, ...]) -> str:
+    """자막을 쓰지 못한 이유(사용자에게 보이는 문장)."""
+    if not uploader and not auto:
+        return "유튜브 자막이 없어(올린 사람 자막·자동 생성 자막 모두 없음)"
+    found = []
+    if uploader:
+        found.append(f"올린 사람 자막 {', '.join(uploader)}")
+    if auto:
+        found.append(f"자동 생성 자막 {', '.join(auto)}")
+    return f"영상 언어에 맞는 자막을 고르지 못해({' · '.join(found)}, 받아쓰기 언어를 설정하면 고를 수 있습니다)"
 
 
 MAX_NOTED_CORRECTIONS = 8  # 작업 화면 안내에 보여 줄 발음 맞추기 종류 수
@@ -202,6 +216,7 @@ class JobService:
         job.title = original.title
         job.terms = original.terms
         job.engine = original.engine
+        job.caption_source = original.caption_source
         job.based_on = original.id
         job.media_seconds = original.media_seconds or base.duration
         self._jobs.add(job)
@@ -222,9 +237,11 @@ class JobService:
     def _run(self, job: Job, cmd: CreateJobCommand, settings: Settings, user_terms: tuple[str, ...] = ()) -> None:
         def work() -> None:
             job.advance(JobStatus.PREPARING, "준비 중")
-            prepared = self._prepare(job, cmd)
+            prepared = self._prepare(job, cmd, settings)
             self._set_terms(job, user_terms, settings, prepared.auto_terms)
-            if job.mode is ProcessingMode.AI_DIRECT:
+            if prepared.transcript is not None:
+                self._run_captions(job, prepared.transcript, settings)
+            elif job.mode is ProcessingMode.AI_DIRECT:
                 self._run_direct(job, prepared.audio, settings)
             else:
                 self._run_whisper(job, prepared.audio, settings)
@@ -247,10 +264,14 @@ class JobService:
             except OSError as exc:
                 job.warn(f"임시 파일을 지우지 못했습니다: {exc}")
 
-    def _prepare(self, job: Job, cmd: CreateJobCommand) -> _Prepared:
+    def _prepare(self, job: Job, cmd: CreateJobCommand, settings: Settings) -> _Prepared:
         workdir = self._store.workdir(job.id)
         if cmd.source_type is SourceType.YOUTUBE:
             assert cmd.url is not None
+            if cmd.use_captions:
+                prepared = self._from_captions(job, cmd.url, settings)
+                if prepared is not None:
+                    return prepared
             job.report_stage_progress(0.0, "유튜브 오디오를 받는 중")
             downloaded = self._downloader.download(cmd.url, workdir, self._progress(job))
             job.title = downloaded.title
@@ -263,6 +284,31 @@ class JobService:
         job.title = Path(cmd.upload_name or target.name).stem
         return _Prepared(target)
 
+    def _from_captions(self, job: Job, url: str, settings: Settings) -> _Prepared | None:
+        """영상 언어에 맞는 유튜브 자막(올린 사람 → 자동 생성 원래 언어)이 있으면 원문으로 쓴다.
+        없거나 확인하지 못하면 None(음성을 받아쓴다). 자막 관련 기록은 "자막:" 으로 시작한다(화면이 단계별로 나눈다)."""
+        job.report_stage_progress(0.0, "유튜브 자막을 확인하는 중")
+        try:
+            lookup = self._downloader.captions(url, settings.whisper.language or None)
+        except DownloadError as exc:
+            job.warn(f"자막: 유튜브 자막을 확인하지 못해 음성을 받아썼습니다 — {exc}")
+            return None
+        if lookup.language is None or lookup.source is None:
+            job.note(f"자막: {_no_caption_reason(lookup.languages, lookup.auto_languages)} 음성을 받아썼습니다.")
+            return None
+        kind = "올린 사람이 만든 자막" if lookup.source is CaptionSource.UPLOADER else "자동 생성 자막"
+        transcript = Transcript(lookup.segments, language=lookup.language, duration=lookup.duration)
+        if transcript.is_empty:
+            job.warn(f"자막: 유튜브 {kind}({lookup.language})을 읽었지만 글이 0줄이라 음성을 받아썼습니다.")
+            return None
+        info = lookup.info
+        job.title = info.title
+        job.media_seconds = lookup.duration
+        job.caption_source = lookup.source
+        job.engine = f"유튜브 {kind} ({lookup.language})"
+        job.note(f"자막: 유튜브 {kind}({lookup.language}, {len(lookup.segments)}줄)로 요약했습니다 — 음성은 받아쓰지 않았습니다.")
+        return _Prepared(None, extract_terms(info.title, info.description, info.chapters), transcript)
+
     @staticmethod
     def _set_terms(job: Job, user_terms: tuple[str, ...], settings: Settings, auto_terms: tuple[str, ...]) -> None:
         """용어 힌트를 모은다: 직접 입력 → 교정 사전의 바른 표기 → 내 용어집 → 유튜브 정보."""
@@ -274,7 +320,8 @@ class JobService:
         labels = ("직접 입력", "교정 사전", "내 용어집", "유튜브 정보")
         parts = ", ".join(f"{label} {n}개" for label, n in zip(labels, merged.counts) if n)
         dropped = f" 상한을 넘은 {merged.dropped}개는 뺐습니다." if merged.dropped else ""
-        job.note(f"용어 힌트 {len(merged.terms)}개를 받아쓰기에 넣었습니다({parts}).{dropped}")
+        target = "표기 확인에 씁니다" if job.from_captions else "받아쓰기에 넣었습니다"
+        job.note(f"용어 힌트 {len(merged.terms)}개를 {target}({parts}).{dropped}")
 
     def _run_whisper(self, job: Job, audio: Path, settings: Settings) -> None:
         job.advance(JobStatus.TRANSCRIBING, "받아쓰는 중")
@@ -307,6 +354,13 @@ class JobService:
         job.attach_transcript(transcript)
         self._summarize(job, transcript, settings)
 
+    def _run_captions(self, job: Job, transcript: Transcript, settings: Settings) -> None:
+        if job.diarize:
+            job.note("자막: 자막에는 화자 정보가 없어 화자 구분은 하지 않았습니다.")
+        transcript = self._correct(job, transcript, settings)
+        job.attach_transcript(transcript)
+        self._summarize(job, transcript, settings)
+
     def _run_direct(self, job: Job, audio: Path, settings: Settings) -> None:
         job.advance(JobStatus.TRANSCRIBING, "AI 가 음성을 받아쓰는 중")
         llm = self._llm_factory.audio_llm(settings.llm)
@@ -328,8 +382,13 @@ class JobService:
         job.advance(JobStatus.CORRECTING, "표기를 바로잡는 중")
         original = transcript
         transcript = self._apply_dictionary(job, transcript, settings)
-        transcript = self._apply_glossary(job, transcript, settings)
-        transcript = self._discover_terms(job, transcript, settings)
+        if job.caption_source is CaptionSource.UPLOADER:
+            # 올린 사람 자막은 사람이 쓴 글이다. 발음 맞추기·용어 찾기는 받아쓰기 오류를 고치는 것이라 바른 표기를 건드릴 수 있다.
+            # 자동 생성 자막은 유튜브의 음성 인식 결과라 받아쓰기와 같이 모두 적용한다.
+            job.note("올린 사람이 쓴 자막이라 교정 사전만 적용했습니다(발음 맞추기·용어 찾기는 건너뜀).")
+        else:
+            transcript = self._apply_glossary(job, transcript, settings)
+            transcript = self._discover_terms(job, transcript, settings)
         if transcript is not original:
             job.raw_transcript = original
         for warning in check_transcript(transcript):
