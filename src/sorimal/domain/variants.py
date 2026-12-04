@@ -41,9 +41,11 @@ class Variant:
 
 
 def find_variants(text: str, hints: tuple[str, ...] = ()) -> tuple[Variant, ...]:
-    tokens = [_strip_particle(w) for w in _HANGUL_WORD.findall(text)]
+    raw = _HANGUL_WORD.findall(text)
+    tokens = [_strip_particle(w) for w in raw]
     counts = Counter(tokens)
-    from_hints = _hint_variants(tokens, counts, hints)
+    with_particle = [t != w for t, w in zip(tokens, raw)]
+    from_hints = _hint_variants(tokens, counts, hints, with_particle)
     taken = {v.wrong.replace(" ", "") for v in from_hints}
     internal = [v for v in _internal_variants(counts) if v.wrong not in taken and v.right not in taken]
     return tuple((from_hints + internal)[:MAX_CANDIDATES])
@@ -52,7 +54,10 @@ def find_variants(text: str, hints: tuple[str, ...] = ()) -> tuple[Variant, ...]
 # ---------- 용어 힌트와 비슷한 표기 ----------
 
 
-def _hint_variants(tokens: list[str], counts: Counter[str], hints: tuple[str, ...]) -> list[Variant]:
+def _hint_variants(
+    tokens: list[str], counts: Counter[str], hints: tuple[str, ...], with_particle: list[bool] | None = None
+) -> list[Variant]:
+    with_particle = with_particle or [False] * len(tokens)
     targets = {}
     for hint in hints:
         compact = hint.replace(" ", "")
@@ -63,8 +68,8 @@ def _hint_variants(tokens: list[str], counts: Counter[str], hints: tuple[str, ..
     found: Counter[tuple[str, str]] = Counter()
     for i in range(len(tokens)):
         for n in (1, 2, 3):
-            if i + n > len(tokens):
-                break
+            if i + n > len(tokens) or any(with_particle[i : i + n - 1]):
+                break  # 가운데 낱말에 조사가 붙은 것("인간의 지능")은 한 낱말을 잘못 받아쓴 것이 아니다
             surface = " ".join(tokens[i : i + n])
             compact = surface.replace(" ", "")
             for target, hint in targets.items():
@@ -72,6 +77,17 @@ def _hint_variants(tokens: list[str], counts: Counter[str], hints: tuple[str, ..
                     continue
                 if _close(compact, target, max_syllables=max(1, len(target) // 3)):
                     found[(surface, hint)] += 1
+    # 여러 낱말을 이은 표기("인간 지능")는 낱말이 원문 다른 곳에서도 따로 쓰이면 제 뜻의 말로 본다
+    # (자모 하나 차이는 그래도 후보로 둔다: "부산 데이터 위커")
+    for surface, hint in list(found):
+        words = surface.split()
+        compact, target = surface.replace(" ", ""), hint.replace(" ", "")
+        if len(words) == 1 or _close(compact, target, len(target), max_jamo=1):
+            continue
+        owners = [w for w in words for _ in w]  # 음절 위치 → 그 음절이 든 낱말
+        differing = {owners[i] for i, (x, y) in enumerate(zip(compact, target)) if x != y}
+        if any(counts[w] > found[(surface, hint)] for w in differing):
+            del found[(surface, hint)]
     right_counts = {hint: _count_compact(tokens, t) for t, hint in targets.items()}
     out = [Variant(wrong, n, hint, right_counts[hint], True) for (wrong, hint), n in found.items()]
     return sorted(out, key=lambda v: -v.wrong_count)
@@ -133,11 +149,11 @@ def _strip_particle(word: str) -> str:
 # ---------- 자모 거리 ----------
 
 
-def _close(a: str, b: str, max_syllables: int) -> bool:
+def _close(a: str, b: str, max_syllables: int, max_jamo: int = MAX_JAMO_DISTANCE) -> bool:
     diffs = [(x, y) for x, y in zip(a, b) if x != y]
     if not diffs or len(diffs) > max_syllables:
         return False
-    return sum(_jamo_distance(x, y) for x, y in diffs) <= MAX_JAMO_DISTANCE * len(diffs)
+    return sum(_jamo_distance(x, y) for x, y in diffs) <= max_jamo * len(diffs)
 
 
 def _jamo(ch: str) -> tuple[int, int, int]:

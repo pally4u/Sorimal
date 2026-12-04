@@ -40,3 +40,8 @@ class TestHints:
 def test_후보_수_상한():
     words = " ".join(f"가나다{chr(0xAC00 + i * 28)} 가나다{chr(0xAC00 + i * 28)} 가나다{chr(0xAC00 + i * 28 + 1)}" for i in range(40))
     assert len(find_variants(words)) == MAX_CANDIDATES
+
+
+def test_여러_낱말을_이은_표기는_자모_하나_차이만_힌트_후보로():
+    found = find_variants("인간의 지능과 인간 지능 과 인공지능, 부산 데이터 위커 와 부산데이터위크", ("인공지능", "부산데이터위크"))
+    assert [(v.wrong, v.right) for v in found if v.from_hint] == [("부산 데이터 위커", "부산데이터위크")]
