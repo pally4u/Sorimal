@@ -20,8 +20,14 @@ _SPLIT = re.compile(r"[\n,;、]+")
 _SPACES = re.compile(r"\s+")
 _URL = re.compile(r"https?://\S+|www\.\S+")
 _HASHTAG = re.compile(r"#([0-9A-Za-z가-힣_]{3,40})")
-# 영문 고유명사: 대문자가 들어간 낱말과 이어진 대문자·숫자 낱말('Busan Data Week', 'ChatGPT', 'GPT-5')
-_LATIN = re.compile(r"\b(?=[A-Za-z0-9&+.\-]*[A-Z])[A-Za-z][A-Za-z0-9&+.\-]*[A-Za-z0-9](?:\s+[A-Z0-9][A-Za-z0-9&+.\-]*)*")
+# 영문 고유명사: 대문자가 들어간 낱말과 이어진 대문자·숫자 낱말('Busan Data Week', 'ChatGPT', 'GPT-5', 'Gemini 2.0').
+# 마침표는 낱말 안('2.0', 'Node.js')에만 허용해 문장 경계('Experimental. Watch')를 넘지 않는다.
+_REST = r"[A-Za-z0-9&+\-]*(?:\.[A-Za-z0-9]+)*"
+_LATIN = re.compile(r"\b(?=[A-Za-z0-9&+.\-]*[A-Z])[A-Za-z]" + _REST + r"(?:[ \t]+[A-Z0-9]" + _REST + r")*")
+_HANGUL = re.compile(r"[가-힣]")
+_LATIN_LETTER = re.compile(r"[A-Za-z]")
+KOREAN_TEXT_RATIO = 0.3  # 글자 가운데 한글이 이만큼 넘으면 한국어 글로 본다
+_LEADING_COMMON = re.compile(r"^(?:The|A|An|Our|Your|This|That)\s+")
 # 이름·기관명 뒤에는 조사·'님' 하나까지만 붙을 수 있다('교수법'처럼 낱말 가운데는 잡지 않는다)
 _TAIL = r"(?=(?:[이가은는을를의에와과도로님께]|에서|으로)?(?![가-힣]))"
 PERSON_TITLES = (
@@ -92,20 +98,48 @@ def merge_terms(*groups: tuple[str, ...]) -> MergedTerms:
 
 def extract_terms(title: str | None, description: str | None = None, chapters: tuple[str, ...] = ()) -> tuple[str, ...]:
     """영상 제목·챕터·설명에서 받아쓰기에 도움이 될 용어를 뽑는다(제목 → 챕터 → 설명 순서)."""
+    texts = [_URL.sub(" ", t) for t in (title or "", *(_CHAPTER_TIME.sub("", c) for c in chapters), description or "")]
+    whole = "\n".join(texts)
+    korean = is_korean_text(whole)
     found: list[str] = []
-    for text in (title or "", *(_CHAPTER_TIME.sub("", c) for c in chapters), description or ""):
-        found += _from_text(_URL.sub(" ", text))
+    for text in texts:
+        found += _from_text(text, korean, whole)
     return merge_terms(tuple(found)).terms
 
 
-def _from_text(text: str) -> list[str]:
+def is_korean_text(text: str) -> bool:
+    hangul = len(_HANGUL.findall(text))
+    letters = hangul + len(_LATIN_LETTER.findall(text))
+    return letters > 0 and hangul / letters >= KOREAN_TEXT_RATIO
+
+
+def _strong_latin(phrase: str, whole: str) -> bool:
+    """영어 글에서는 문장 첫 낱말·제목식 대문자('Building', 'Subscribe')가 흔하므로 확실한 것만 남긴다.
+
+    숫자가 있거나('Gemini 2.0'), 첫 글자 말고도 대문자가 있거나('ChatGPT', 'Live API'),
+    문장 가운데에서 두 번 넘게 나온 낱말('using Gemini', 'about Gemini')만 고유명사로 본다.
+    """
+    inner_upper = any(c.isupper() for word in phrase.split() for c in word[1:])
+    if inner_upper or any(c.isdigit() for c in phrase):
+        return True
+    mid_sentence = 0
+    for m in re.finditer(r"\b" + re.escape(phrase) + r"\b", whole):
+        before = whole[: m.start()].rstrip(" \t")
+        if before and before[-1] not in ".:!?→\n":
+            mid_sentence += 1
+    return mid_sentence >= 2
+
+
+def _from_text(text: str, korean: bool = True, whole: str = "") -> list[str]:
     out = [m.group(1) for m in _HASHTAG.finditer(text)]
     text = _HASHTAG.sub(" ", text)
     out += [f"{m.group(1)} {m.group(2)}" for m in _PERSON.finditer(text)]
     out += [m.group(1) for m in _ORG.finditer(text)]
     for m in _LATIN.finditer(text):
-        phrase = m.group(0).strip(".-")
+        phrase = _LEADING_COMMON.sub("", m.group(0).strip(".-"))
         if len(phrase) < 3 or phrase.casefold() in _COMMON_LATIN or not any(c.isupper() for c in phrase):
+            continue
+        if not korean and not _strong_latin(phrase, whole or text):
             continue
         out.append(phrase)
     return [t for t in (clean_term(t) for t in out) if MIN_TERM_CHARS <= len(t) <= MAX_TERM_CHARS]

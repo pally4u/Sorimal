@@ -54,3 +54,16 @@ class TestExtract:
 
     def test_낱말_가운데의_직함은_사람으로_보지_않는다(self):
         assert extract_terms("데이터 산업 교수법 이야기") == ()
+
+    def test_영어_설명에서는_문장_첫_낱말과_일반_단어를_빼고_확실한_고유명사만(self):
+        description = (
+            "The Multimodal Live API lets you build apps using Gemini 2.0 Flash Experimental. Watch this demo "
+            "and start building with Gemini 2.0 today.\n\nResources:\nLearn more about Gemini 2.0 →\n"
+            "Read our launch blog post →\nRead our Developer blog post →\n\nSubscribe to Google for Developers →\n"
+            "Products Mentioned: Gemini"
+        )
+        terms = extract_terms("Building with Gemini 2.0: Multimodal live streaming", description)
+        assert terms == ("Gemini 2.0", "Multimodal Live API", "Gemini 2.0 Flash Experimental", "Gemini")
+
+    def test_마침표_뒤_낱말은_앞_고유명사와_잇지_않는다(self):
+        assert extract_terms("오늘은 Node.js 와 Gemini 2.0 Flash. Watch 기능을 함께 살펴보는 실습 영상입니다") == ("Node.js", "Gemini 2.0 Flash", "Watch")
