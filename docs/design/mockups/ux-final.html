@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>소리말 화면 목업 — 합친 안</title>
+<style>
+/* 합친 안: 틀은 A(왼쪽 작업 목록 고정), 새 작업은 B(넣는 칸 하나로 유튜브·파일 모두), 처리 과정·결과는 C(단계 타임라인·예상 시간, 확인할 것·보기 전환).
+   색은 뜻이 있을 때만 쓴다: 청록 = 진행·선택, 초록 = 완료, 주황 = 확인 필요, 빨강 = 실패. */
+:root {
+  --bg: #f4f4f1; --surface: #ffffff; --sunken: #ecece8; --text: #1c1e1d; --muted: #5f6562; --line: #d8dbd6;
+  --accent: #0e6b6b; --accent-ink: #ffffff; --accent-soft: #dcecea;
+  --done: #2b7a4b; --done-soft: #e2f1e7; --warn: #985a00; --warn-soft: #fbefd6; --bad: #b3261e; --bad-soft: #fbe5e2;
+  --mark: #fff0b8;
+  --font: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
+  --bg: #151817; --surface: #1d2120; --sunken: #252a28; --text: #e6e9e7; --muted: #9ca5a1; --line: #353b39;
+  --accent: #5fb8b3; --accent-ink: #0b1a19; --accent-soft: #1f3938;
+  --done: #86cfa0; --done-soft: #1f3327; --warn: #f0c070; --warn-soft: #3a3020; --bad: #f2a299; --bad-soft: #3c2421; --mark: #4a4220;
+}}
+:root[data-theme=dark] {
+  --bg: #151817; --surface: #1d2120; --sunken: #252a28; --text: #e6e9e7; --muted: #9ca5a1; --line: #353b39;
+  --accent: #5fb8b3; --accent-ink: #0b1a19; --accent-soft: #1f3938;
+  --done: #86cfa0; --done-soft: #1f3327; --warn: #f0c070; --warn-soft: #3a3020; --bad: #f2a299; --bad-soft: #3c2421; --mark: #4a4220;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--font); word-break: keep-all; overflow-wrap: anywhere; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* 목업 도구 줄(실제 화면 아님) */
+.mock-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 16px; background: #2b2b2b; color: #f2f2f2; font-size: 13px; }
+.mock-bar b { margin-right: 6px; }
+.mock-bar button { background: #444; border: 1px solid #666; color: #fff; border-radius: 4px; padding: 4px 9px; cursor: pointer; }
+.mock-bar button[aria-pressed=true] { background: #fff; color: #111; }
+
+/* 틀(A안) */
+.app { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: calc(100vh - 40px); }
+.rail { border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.rail-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.logo { font-weight: 700; font-size: 18px; white-space: nowrap; }
+.btn { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.primary { min-height: 48px; padding: 0 22px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.primary:disabled { opacity: .45; cursor: not-allowed; }
+.new-btn { margin: 12px 16px 8px; min-height: 44px; }
+.jobs { list-style: none; margin: 0; padding: 0 8px 12px; overflow: auto; flex: 1; }
+.jobs button { width: 100%; text-align: left; border: 0; background: none; padding: 10px; border-radius: 6px; cursor: pointer; display: grid; gap: 2px; }
+.jobs button:hover { background: var(--sunken); }
+.jobs button[aria-current=true] { background: var(--accent-soft); }
+.j-title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.j-meta { font-size: 13px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+.j-run { color: var(--accent); }
+.j-warn { color: var(--warn); }
+.j-bad { color: var(--bad); }
+.thin { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+.thin i { display: block; height: 100%; background: var(--accent); }
+.rail-foot { border-top: 1px solid var(--line); padding: 10px 16px; font-size: 13px; color: var(--muted); }
+
+.main { padding: 32px 40px 64px; min-width: 0; }
+.inner { max-width: 820px; }
+.screen { display: none; }
+.screen.on { display: block; }
+h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 14px; margin: 0; }
+
+/* 새 작업(B안): 넣는 칸 하나 */
+.intake { border: 1.5px dashed var(--muted); border-radius: 8px; padding: 28px; background: var(--surface); display: grid; gap: 14px; }
+.intake.over { border-color: var(--accent); background: var(--accent-soft); }
+.intake > * { min-width: 0; }
+.intake .in-title { font-size: 18px; margin: 0; }
+.in-row { display: flex; gap: 10px; }
+.in-row input { flex: 1; min-width: 0; min-height: 52px; font-size: 16px; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.in-row input[aria-invalid=true] { border-color: var(--bad); }
+.in-help { color: var(--muted); font-size: 14px; margin: 0; }
+.in-help button { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.err { color: var(--bad); font-size: 14px; margin: 0; }
+.file-chip { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--bg); }
+.file-chip b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip span { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.kind { font-size: 13px; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; color: var(--muted); white-space: nowrap; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
+.check input { width: 18px; height: 18px; margin-top: 3px; flex: none; }
+.modes { display: grid; gap: 6px; }
+.modes .check small { color: var(--muted); }
+.opts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.opts select, .opt-btn { min-height: 40px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 0 10px; cursor: pointer; }
+.opt-btn[aria-expanded=true] { border-color: var(--accent); background: var(--accent-soft); }
+.opt-panel { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 8px; }
+.opt-panel label { font-weight: 600; font-size: 14px; }
+.opt-panel textarea, .opt-panel input { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 10px 12px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--line); background: var(--surface); border-radius: 4px; padding: 4px 8px; font-size: 13px; cursor: pointer; }
+.start-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.config { font-size: 14px; color: var(--muted); }
+.config b { color: var(--text); font-weight: 600; }
+.hero { margin: 0 0 20px; }
+.hero h1 { font-size: 30px; line-height: 1.3; letter-spacing: -0.02em; margin: 0 0 8px; }
+.hero p { margin: 0; color: var(--muted); font-size: 16px; }
+.hero p b { color: var(--text); font-weight: 600; }
+.example { margin-top: 36px; }
+.example h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+.ba { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.ba > div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; font-size: 15px; }
+.ba .lbl { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.ba .in p { margin: 0 0 6px; color: var(--muted); }
+.ba del { color: var(--bad); text-decoration-thickness: 1px; }
+.ba ins { text-decoration: none; background: var(--mark); color: var(--text); padding: 0 2px; border-radius: 2px; }
+.ba .out b { display: block; margin-bottom: 6px; line-height: 1.4; }
+.ba .out ul { margin: 0; padding-left: 18px; }
+.ba .arrow { align-self: center; color: var(--muted); font-size: 20px; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 12px 0 0; padding: 0; list-style: none; font-size: 14px; color: var(--muted); }
+.facts b { color: var(--text); font-weight: 600; }
+
+/* 처리 과정(C안) */
+.head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+.eta { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.eta b { font-size: 18px; white-space: nowrap; }
+.eta span { color: var(--muted); font-size: 14px; }
+.bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-bottom: 24px; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.timeline { list-style: none; padding: 0; margin: 0; }
+.timeline > li { position: relative; padding: 0 0 22px 32px; }
+.timeline > li::before { content: ""; position: absolute; left: 7px; top: 22px; bottom: 0; width: 2px; background: var(--line); }
+.timeline > li:last-child { padding-bottom: 0; }
+.timeline > li:last-child::before { display: none; }
+.timeline .mk { position: absolute; left: 0; top: 5px; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); }
+.timeline .done .mk { background: var(--done); border-color: var(--done); }
+.timeline .now .mk { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--surface); }
+.timeline .warn .mk { background: var(--warn); border-color: var(--warn); }
+.timeline .bad .mk { background: var(--bad); border-color: var(--bad); }
+.timeline h3 { margin: 0; font-size: 16px; display: flex; justify-content: space-between; gap: 12px; }
+.timeline h3 small { font-weight: 400; color: var(--muted); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.timeline .wait h3 { color: var(--muted); font-weight: 500; }
+.timeline p { margin: 2px 0 0; color: var(--muted); font-size: 15px; }
+.timeline .detail { margin-top: 8px; background: var(--sunken); border-radius: 6px; padding: 10px 12px; font-size: 14px; color: var(--text); }
+.timeline .detail ul { margin: 0; padding-left: 18px; }
+.mini-bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 8px; max-width: 320px; }
+.mini-bar i { display: block; height: 100%; background: var(--accent); }
+.foot-note { color: var(--muted); font-size: 14px; margin: 16px 0 0; }
+
+/* 결과(C안) */
+.notice { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 12px 14px; font-size: 15px; margin-bottom: 16px; }
+.notice b { display: block; margin-bottom: 4px; }
+.notice .pair { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 16px; }
+.seg button { border: 0; background: var(--surface); min-height: 40px; padding: 0 14px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed=true] { background: var(--text); color: var(--bg); }
+.doc { max-width: 72ch; }
+.doc h2 { font-size: 19px; margin: 0 0 4px; line-height: 1.4; }
+.doc h3 { font-size: 16px; margin: 22px 0 6px; }
+.doc h3 small { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+.doc ul { margin: 0; padding-left: 20px; }
+.doc li { margin-bottom: 6px; }
+.time { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.raw p { margin: 0 0 12px; max-width: 72ch; }
+.raw .ts { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-right: 8px; }
+.raw .who { font-weight: 600; margin-right: 6px; }
+mark { background: var(--mark); color: inherit; padding: 0 2px; border-radius: 2px; }
+.raw-switch { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* 설정(A안 틀) */
+.set-grid { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 32px; }
+.set-nav { order: 2; position: sticky; top: 16px; align-self: start; display: grid; gap: 0; border-left: 1px solid var(--line); }
+.set-nav .toc { font-size: 13px; color: var(--muted); padding: 0 12px 6px; }
+.set-nav a { padding: 6px 12px; margin-left: -1px; border-left: 2px solid transparent; text-decoration: none; color: var(--muted); font-size: 15px; display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; }
+.set-nav a:hover { color: var(--text); }
+.set-nav a[aria-current=true] { border-left-color: var(--accent); color: var(--text); font-weight: 600; }
+.set-nav .dot { margin-top: 9px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--done); flex: none; }
+.dot.warn { background: var(--warn); }
+.set-sec { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 20px 24px; margin-bottom: 16px; }
+.set-sec h2 { font-size: 17px; margin: 0 0 2px; }
+.set-sec .lead { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; }
+.f label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.f select, .f input, .f textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 8px 12px; }
+.f .help { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+.status-line { font-size: 14px; display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.cmd { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.cmd code { font-family: var(--mono); font-size: 14px; background: var(--sunken); border-radius: 4px; padding: 8px 10px; flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; }
+.savebar { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 12px; align-items: center; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--line); }
+
+@media (max-width: 860px) {
+  .app { grid-template-columns: 1fr; }
+  .rail { border-right: 0; border-bottom: 1px solid var(--line); position: static; height: auto; max-height: 300px; }
+  .main { padding: 20px 16px 48px; }
+  .intake { padding: 18px; }
+  .in-row { flex-direction: column; }
+  .file-chip { flex-wrap: wrap; }
+  .file-chip b { flex-basis: 100%; order: -1; white-space: normal; }
+  .eta { flex-direction: column; gap: 0; }
+  .head-row { flex-direction: column; }
+  .panel { padding: 18px; }
+  .set-grid { grid-template-columns: 1fr; gap: 16px; }
+  .set-nav { order: -1; position: static; display: flex; overflow-x: auto; border-left: 0; border-bottom: 1px solid var(--line); }
+  .set-nav .toc { display: none; }
+  .set-nav a { border-left: 0; margin: 0 0 -1px; border-bottom: 2px solid transparent; padding: 8px 10px; }
+  .set-nav a[aria-current=true] { border-bottom-color: var(--accent); }
+  .hero h1 { font-size: 24px; }
+  .ba { grid-template-columns: 1fr; }
+  .ba .arrow { justify-self: center; transform: rotate(90deg); }
+  .two { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="mock-bar" role="toolbar" aria-label="목업 화면 고르기">
+  <b>목업</b>
+  <button data-go="new" data-state="empty" aria-pressed="true">새 작업</button>
+  <button data-go="new" data-state="url" aria-pressed="false">새 작업(주소 넣음)</button>
+  <button data-go="new" data-state="file" aria-pressed="false">새 작업(파일 넣음)</button>
+  <button data-go="new" data-state="bad" aria-pressed="false">새 작업(잘못된 입력)</button>
+  <button data-go="run" aria-pressed="false">처리 과정</button>
+  <button data-go="result" aria-pressed="false">결과</button>
+  <button data-go="settings" aria-pressed="false">설정</button>
+  <button data-theme-toggle>밝게/어둡게</button>
+</div>
+
+<div class="app">
+  <aside class="rail" aria-label="작업 목록">
+    <div class="rail-head"><span class="logo">소리말</span><button class="btn" data-go="settings">설정</button></div>
+    <button class="primary new-btn" data-go="new">새 작업</button>
+    <ul class="jobs">
+      <li><button data-go="run" data-job="run"><span class="j-title">누리 데이터 포럼 기조강연</span><span class="j-meta"><span class="j-run">요약 중 · 약 3분 남음</span></span><span class="thin"><i style="width:78%"></i></span></button></li>
+      <li><button data-go="result" data-job="done" aria-current="true"><span class="j-title">주간 제품 회의 11월 4주</span><span class="j-meta"><span class="j-warn">완료 · 확인할 것 1</span><span>38분</span></span></button></li>
+      <li><button data-go="result" data-job="done2"><span class="j-title">AI 도구 도입 사례 인터뷰</span><span class="j-meta"><span>완료</span><span>22분</span></span></button></li>
+      <li><button data-go="run" data-job="fail"><span class="j-title">신입 교육 3강 — 데이터 읽기</span><span class="j-meta"><span class="j-bad">실패 · 오디오를 받지 못함</span></span></button></li>
+    </ul>
+    <div class="rail-foot">결과 파일은 이 PC 의 데이터 폴더에만 저장됩니다.</div>
+  </aside>
+
+  <main class="main">
+    <!-- 새 작업 -->
+    <section class="screen on" data-screen="new" aria-label="새 작업">
+      <div class="inner">
+        <div class="hero">
+          <h1>긴 영상과 녹음을,<br>읽고 바로 쓸 수 있는 문서로.</h1>
+          <p>유튜브 주소나 음성 파일을 넣으면 <b>받아쓰기 · 표기 바로잡기 · 요약</b>까지 이 PC 에서 끝냅니다.</p>
+        </div>
+        <div class="intake" id="intake">
+          <h2 class="in-title">무엇을 받아쓸까요?</h2>
+          <div class="in-row">
+            <input id="src" type="text" inputmode="url" autocomplete="off" aria-label="유튜브 주소 또는 음성 파일"
+                   placeholder="유튜브 주소를 붙여 넣거나 음성 파일을 이 칸에 끌어다 놓으세요" aria-describedby="src-help src-err">
+            <button class="primary" id="start" disabled>받아쓰기 시작</button>
+          </div>
+          <p class="err" id="src-err" hidden>유튜브 주소나 음성 파일이 아닙니다. 주소창의 https:// 부터 전체를 붙여 넣거나, mp3·m4a·wav 같은 음성 파일을 넣으세요.</p>
+          <p class="in-help" id="src-help">음성 파일은 <button type="button" id="pick">여기를 눌러 고를</button> 수도 있습니다. mp3 · m4a · wav · mp4 등</p>
+
+          <!-- 주소를 넣으면 -->
+          <div id="as-url" hidden>
+            <p class="file-chip" style="margin:0"><span class="kind">유튜브</span><b>누리 데이터 포럼 기조강연</b><span>1시간 12분</span></p>
+            <label class="check" style="margin-top:10px"><input type="checkbox" id="rights"> 본인 영상이거나 유튜브 이용약관상 허용되는 범위에서만 사용합니다.</label>
+          </div>
+          <!-- 파일을 넣으면 -->
+          <div id="as-file" hidden>
+            <p class="file-chip" style="margin:0"><span class="kind">음성 파일</span><b>주간회의_1128.m4a</b><span>38분 · 35MB</span><button class="btn" type="button" id="clear-file">빼기</button></p>
+            <div class="modes" role="radiogroup" aria-label="처리 방식" style="margin-top:10px">
+              <label class="check"><input type="radio" name="mode" checked> <span>이 PC 에서 받아쓴 뒤 요약 <small>(음성이 PC 밖으로 나가지 않음)</small></span></label>
+              <label class="check"><input type="radio" name="mode"> <span>AI 에 음성을 직접 보내 분석 <small>(클라우드 공급자 설정 필요)</small></span></label>
+            </div>
+          </div>
+
+          <div class="opts" aria-label="작업 옵션">
+            <select aria-label="문서 유형"><option>일반 영상</option><option selected>강연·발표</option><option>회의</option><option>인터뷰·통화</option></select>
+            <button type="button" class="opt-btn" aria-expanded="false" data-opt="terms">용어 3개</button>
+            <button type="button" class="opt-btn" aria-expanded="false" data-opt="spk">화자 구분 끔</button>
+          </div>
+          <div class="opt-panel" data-panel="terms" hidden>
+            <label for="terms">고유명사·용어</label>
+            <textarea id="terms" rows="2">ChatGPT, 누리데이터포럼, 한지수 교수</textarea>
+            <div class="chips" aria-label="유튜브 정보에서 찾은 용어"><button class="chip" type="button">+ 누리시</button><button class="chip" type="button">+ 데이터 바우처</button></div>
+            <p class="in-help">받아쓰기에 미리 알리고, 발음이 비슷하게 틀린 표기를 이 표기로 맞춥니다.</p>
+          </div>
+          <div class="opt-panel" data-panel="spk" hidden>
+            <label class="check"><input type="checkbox"> 화자 구분 켜기</label>
+            <label for="n">화자 수 <span style="font-weight:400;color:var(--muted)">(모르면 비움)</span></label>
+            <input id="n" type="number" min="1" max="20" style="max-width:120px">
+          </div>
+          <div class="start-row"><span class="config">받아쓰기 <b>large-v3-turbo · GPU</b> · 요약 <b>Ollama gemma4:e2b</b> · <a href="#" data-go="settings">바꾸기</a></span></div>
+        </div>
+
+        <div class="example">
+          <h2>넣으면 이렇게 나옵니다</h2>
+          <div class="ba">
+            <div class="in"><span class="lbl">받아쓴 그대로</span>
+              <p>베타 설문은 <del>채치 피티</del>로 요약해 봤는데 놓친 게 많았어요.</p>
+              <p>그럼 설문은 직접 읽는 걸로 하죠. 출시는 12월 2주 그대로 가고…</p>
+              <p>결제 쪽은 카드사 응답이 늦으면 화면이 멈춥니다…</p></div>
+            <span class="arrow" aria-hidden="true">→</span>
+            <div class="out"><span class="lbl">소리말이 만든 문서</span>
+              <b>출시는 12월 2주로 유지하고, 결제 오류는 이번 주 안에 고친다</b>
+              <ul><li>결정 3건 · 할 일 2건(담당·기한)</li><li>베타 설문은 <ins>ChatGPT</ins> 요약 대신 직접 읽기</li><li>구간별 정리와 시각</li></ul></div>
+          </div>
+          <ul class="facts">
+            <li><b>이 PC 안에서</b> 받아쓰고 요약 — 음성·원문이 밖으로 나가지 않음</li>
+            <li><b>틀린 고유명사</b>를 발음으로 찾아 바로잡음</li>
+            <li><b>1시간 강연</b>이 이 PC 에서 약 14분</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 처리 과정 -->
+    <section class="screen" data-screen="run" aria-label="처리 과정">
+      <div class="inner">
+        <div class="head-row">
+          <div><h1>누리 데이터 포럼 기조강연</h1><p class="sub">유튜브 · 1시간 12분 · 강연·발표 · 14:02 시작</p></div>
+          <button class="btn">작업 취소</button>
+        </div>
+        <div class="panel">
+          <div class="eta"><b>약 3분 남음</b><span>14:16 쯤 끝남 · 지금까지 11분 20초</span></div>
+          <div class="bar" role="progressbar" aria-valuenow="78" aria-valuemin="0" aria-valuemax="100" aria-label="전체 진행"><i style="width:78%"></i></div>
+          <ol class="timeline" aria-label="처리 단계">
+            <li class="done"><span class="mk"></span><h3>오디오 받기 <small>38초</small></h3><p>유튜브에서 소리만 받았습니다.</p></li>
+            <li class="done"><span class="mk"></span><h3>받아쓰기 <small>6분 12초</small></h3><p>문장 1,284개를 받아썼습니다. 용어 힌트 3개를 넣었습니다.</p></li>
+            <li class="warn"><span class="mk"></span><h3>표기 바로잡기 <small>14초</small></h3><p>틀린 표기 11곳을 바꿨습니다. 1쌍은 확인이 필요합니다.</p>
+              <div class="detail"><ul><li>용어집: 채치 피티 → ChatGPT 3곳, 누리 데이타 포럼 → 누리데이터포럼 2곳</li><li>용어 찾기: 최치PD → ChatGPT 6곳</li><li>확인 필요: 한지수(4회) / 한지후(1회)</li></ul></div></li>
+            <li class="now"><span class="mk"></span><h3>요약 <small>구간 16 / 21 · 약 3분 남음</small></h3><p>발표 단위로 구간을 나눠 정리하고 있습니다.</p><div class="mini-bar"><i style="width:76%"></i></div></li>
+            <li class="wait"><span class="mk"></span><h3>검사와 문서 조립 <small>약 10초</small></h3><p>빠진 구간과 숫자를 원문과 대조합니다.</p></li>
+          </ol>
+        </div>
+        <p class="foot-note">창을 닫아도 이 PC 의 서버에서 계속 처리합니다. 예상 시간은 이 PC 에서 처리한 이전 작업 속도로 계산합니다.</p>
+      </div>
+    </section>
+
+    <!-- 결과 -->
+    <section class="screen" data-screen="result" aria-label="결과">
+      <div class="inner">
+        <div class="head-row">
+          <div><h1>주간 제품 회의 11월 4주</h1><p class="sub">음성 파일 · 38분 · 회의 · 화자 3명 · 11:31 완료 (전체 6분 40초)</p></div>
+          <div class="actions"><button class="btn">요약 내려받기</button><button class="btn">원문 내려받기</button></div>
+        </div>
+        <div class="notice" role="status">
+          <b>확인할 것 1개</b>
+          "의사격정"(2회)이 "의사결정"(9회)의 오타로 보입니다. 맞는 쪽을 고르면 교정 사전에 넣고 다시 요약합니다.
+          <div class="pair"><button class="btn">의사결정이 맞음</button><button class="btn">둘 다 맞음</button></div>
+        </div>
+        <div class="seg" role="group" aria-label="보기">
+          <button aria-pressed="true" data-view="sum">요약</button><button aria-pressed="false" data-view="raw">원문</button><button aria-pressed="false" data-view="log">처리 기록</button>
+        </div>
+        <div class="panel doc" data-pane="sum">
+          <h2>출시 일정은 12월 2주로 유지하고, 결제 오류는 이번 주 안에 고친다</h2>
+          <h3>결정 <small>3건</small></h3>
+          <ul><li>출시일은 12월 2주로 유지한다.</li><li>결제 오류 수정이 끝나기 전에는 신규 기능을 받지 않는다.</li><li>베타 설문은 ChatGPT 요약 대신 직접 읽는다.</li></ul>
+          <h3>할 일 <small>2건</small></h3>
+          <ul><li>결제 오류 재현 절차 정리 — 박도윤, 목요일까지</li><li>베타 설문 응답 40건 분류 — 이서연, 금요일까지</li></ul>
+          <h3>구간별 정리 <small>5구간</small></h3>
+          <ul><li><span class="time">0:00–6:40</span> 지난주 지표: 가입 전환은 3.1%에서 3.4%로 올랐다.</li><li><span class="time">6:40–15:20</span> 결제 오류: 카드사 응답이 늦으면 화면이 멈춘다.</li></ul>
+        </div>
+        <div class="panel raw" data-pane="raw" hidden>
+          <div class="raw-switch"><span>보기:</span><div class="seg" style="margin:0"><button aria-pressed="true">바로잡은 원문</button><button aria-pressed="false">교정 전 원문</button></div><span>노란 표시 = 자동으로 바꾼 곳</span></div>
+          <p><span class="ts">00:12</span><span class="who">화자 1</span>지난주 지표부터 보겠습니다. 가입 전환이 조금 올랐어요.</p>
+          <p><span class="ts">00:31</span><span class="who">화자 2</span>베타 설문은 <mark title="받아쓰기: 최치PD">ChatGPT</mark> 로 요약해 봤는데 놓친 게 많았습니다.</p>
+          <p><span class="ts">01:05</span><span class="who">화자 1</span>그럼 설문은 직접 읽는 걸로 하죠.</p>
+          <p><span class="ts">01:22</span><span class="who">화자 3</span>결제 쪽은 카드사 응답이 늦을 때 화면이 그대로 멈춥니다.</p>
+        </div>
+        <div class="panel" data-pane="log" hidden>
+          <ol class="timeline" aria-label="처리 기록">
+            <li class="done"><span class="mk"></span><h3>파일 받기 <small>1초</small></h3><p>주간회의_1128.m4a (35MB)</p></li>
+            <li class="done"><span class="mk"></span><h3>받아쓰기 <small>3분 02초</small></h3><p>large-v3-turbo · GPU · 문장 612개 · 화자 3명</p></li>
+            <li class="warn"><span class="mk"></span><h3>표기 바로잡기 <small>9초</small></h3><p>틀린 표기 7곳을 바꿨고, 1쌍은 확인이 필요합니다.</p>
+              <div class="detail"><ul><li>용어집: 채치 피티 → ChatGPT 3곳</li><li>용어 찾기: 최치PD → ChatGPT 2곳, 베타 서베이 → 베타 설문 0곳(발음이 멀어 바꾸지 않음)</li><li>교정 사전: 결재 화면 → 결제 화면 2곳</li></ul></div></li>
+            <li class="done"><span class="mk"></span><h3>요약 <small>2분 10초</small></h3><p>Ollama gemma4:e2b · 5구간</p></li>
+            <li class="warn"><span class="mk"></span><h3>검사 <small>2초</small></h3><p>구간 2개에서 요약이 원문보다 짧습니다(12~18분). 원문에서 확인하세요.</p></li>
+          </ol>
+          <div class="actions" style="margin-top:16px"><button class="btn">교정 적용해 다시 요약</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 설정 -->
+    <section class="screen" data-screen="settings" aria-label="설정">
+      <h1>설정</h1>
+      <p class="sub" style="margin-bottom:20px">바꾼 내용은 아래 저장을 눌러야 반영됩니다.</p>
+      <div class="set-grid">
+        <nav class="set-nav" aria-label="설정 영역">
+          <span class="toc">이 페이지</span>
+          <a href="#" aria-current="true">요약 AI <i class="dot" aria-label="준비됨"></i></a>
+          <a href="#">받아쓰기 <i class="dot" aria-label="준비됨"></i></a>
+          <a href="#">용어집·교정</a>
+          <a href="#">구간 나누기 <i class="dot" aria-label="준비됨"></i></a>
+          <a href="#">화자 구분 <i class="dot warn" aria-label="설치 필요"></i></a>
+        </nav>
+        <div style="min-width:0">
+          <div class="set-sec">
+            <h2>요약 AI</h2><p class="lead">Ollama(이 PC)면 원문이 PC 밖으로 나가지 않습니다.</p>
+            <div class="two">
+              <div class="f"><label for="p">공급자</label><select id="p"><option>Ollama (이 PC)</option><option>OpenAI</option><option>Anthropic</option><option>Google Gemini</option></select></div>
+              <div class="f"><label for="m">모델</label><select id="m"><option>gemma4:e2b-it-qat</option><option>qwen2.5:7b</option></select><p class="help">GPU 4GB 급이면 gemma4:e2b 를 권합니다.</p></div>
+            </div>
+            <p class="status-line"><i class="dot" aria-hidden="true"></i>연결됨 · 모델 설치됨 <button class="btn" style="margin-left:auto">연결 확인</button></p>
+          </div>
+          <div class="set-sec">
+            <h2>화자 구분 <span style="font-weight:400;color:var(--muted);font-size:14px">(선택)</span></h2>
+            <p class="lead">기능이 설치되지 않았습니다. 쓰려면 아래 명령을 실행한 뒤 Sorimal 을 다시 켜세요.</p>
+            <div class="cmd"><code>uv pip install -e ".[diarization]"</code><button class="btn">명령 복사</button></div>
+          </div>
+          <div class="set-sec">
+            <h2>용어집·교정</h2><p class="lead">바른 표기만 적으면 발음이 비슷하게 틀린 표기를 맞춥니다.</p>
+            <div class="f"><label for="g">내 용어집 <span style="font-weight:400;color:var(--muted)">12개</span></label><textarea id="g" rows="4">누리데이터포럼
+한지수 교수
+데이터 바우처</textarea></div>
+          </div>
+          <div class="savebar"><span class="config">저장하지 않은 변경 2개</span><button class="primary">설정 저장</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+// 목업 동작: 화면 전환, 넣는 칸 상태(빈칸·주소·파일·잘못된 입력), 옵션 펼치기, 결과 보기 전환
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const src = $('#src'), start = $('#start'), err = $('#src-err');
+
+function go(name, state) {
+  $$('[data-screen]').forEach(s => s.classList.toggle('on', s.dataset.screen === name));
+  $$('.mock-bar [data-go]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.go === name && (b.dataset.state || 'empty') === (state || 'empty'))));
+  if (name === 'new') setIntake(state || 'empty');
+}
+function setIntake(state) {
+  $('#as-url').hidden = state !== 'url';
+  $('#as-file').hidden = state !== 'file';
+  err.hidden = state !== 'bad';
+  src.setAttribute('aria-invalid', String(state === 'bad'));
+  src.value = state === 'url' ? 'https://www.youtube.com/watch?v=abc123' : state === 'bad' ? 'youtube.com/abc' : '';
+  src.hidden = state === 'file';
+  // 파일을 넣으면 넣는 칸 대신 파일 정보가 보이므로 시작 버튼은 옵션 아래 줄로 내린다
+  (state === 'file' ? $('.start-row') : $('.in-row')).append(start);
+  start.disabled = !(state === 'url' && $('#rights').checked) && state !== 'file';
+}
+src.addEventListener('input', () => {
+  const v = src.value.trim();
+  if (!v) return setIntake('empty');
+  setIntake(/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//.test(v) ? 'url' : 'bad');
+  src.value = v;
+});
+$('#rights').addEventListener('change', () => { start.disabled = !$('#rights').checked; });
+$('#pick').addEventListener('click', () => setIntake('file'));
+$('#clear-file').addEventListener('click', () => setIntake('empty'));
+const intake = $('#intake');
+intake.addEventListener('dragover', e => { e.preventDefault(); intake.classList.add('over'); });
+intake.addEventListener('dragleave', () => intake.classList.remove('over'));
+intake.addEventListener('drop', e => { e.preventDefault(); intake.classList.remove('over'); setIntake('file'); });
+$$('.opt-btn').forEach(b => b.addEventListener('click', () => {
+  const open = b.getAttribute('aria-expanded') !== 'true';
+  $$('.opt-btn').forEach(x => x.setAttribute('aria-expanded', 'false'));
+  $$('[data-panel]').forEach(p => p.hidden = true);
+  if (open) { b.setAttribute('aria-expanded', 'true'); $(`[data-panel=${b.dataset.opt}]`).hidden = false; }
+}));
+$$('[data-view]').forEach(b => b.addEventListener('click', () => {
+  $$('[data-view]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  $$('[data-pane]').forEach(p => p.hidden = p.dataset.pane !== b.dataset.view);
+}));
+$$('[data-go]').forEach(el => el.addEventListener('click', e => { e.preventDefault(); go(el.dataset.go, el.dataset.state); }));
+$('[data-theme-toggle]').addEventListener('click', () => {
+  const r = document.documentElement;
+  const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  r.dataset.theme = dark ? 'light' : 'dark';
+});
+</script>
+</body>
+</html>
