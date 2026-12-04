@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from ..domain.eta import StageSample
 from ..domain.models import Job, SpeakerTurn, Transcript
 from ..domain.providers import ProviderKind
 from ..domain.settings import LlmSettings, Settings, WhisperDevice, WhisperSpeed
@@ -29,6 +30,7 @@ class DownloadedAudio:
     title: str | None = None
     description: str | None = None
     chapters: tuple[str, ...] = ()
+    duration: float | None = None  # 영상 길이(초). 모르면 None
 
 
 class AudioDownloader(Protocol):
@@ -145,6 +147,14 @@ class ResultStore(Protocol):
     def output_path(self, job_id: str, kind: str) -> Path | None: ...
 
     def cleanup_workdir(self, job_id: str) -> None: ...
+
+
+class SpeedHistory(Protocol):
+    """이 PC 에서 끝낸 작업의 단계별 속도 기록(예상 시간 계산용)."""
+
+    def load(self) -> list[StageSample]: ...
+
+    def add(self, samples: list[StageSample]) -> None: ...
 
 
 class TaskRunner(Protocol):

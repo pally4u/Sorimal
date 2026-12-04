@@ -49,7 +49,9 @@ class YtDlpDownloader:
         if path is None or path.stat().st_size == 0:
             raise DownloadError("다운로드가 끝났지만 오디오 파일이 없거나 0바이트입니다." + _JS_RUNTIME_HINT)
         meta = video_info(info)
-        return DownloadedAudio(path=path, title=meta.title, description=meta.description, chapters=meta.chapters)
+        return DownloadedAudio(
+            path=path, title=meta.title, description=meta.description, chapters=meta.chapters, duration=_duration(info)
+        )
 
     def info(self, url: str) -> VideoInfo:
         import yt_dlp
@@ -69,6 +71,14 @@ class YtDlpDownloader:
         if not info:
             raise DownloadError("유튜브 영상 정보를 가져오지 못했습니다(응답 0건)." + _JS_RUNTIME_HINT)
         return video_info(info)
+
+
+def _duration(info: dict) -> float | None:
+    try:
+        seconds = float(info.get("duration") or 0)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 def video_info(info: dict) -> VideoInfo:

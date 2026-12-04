@@ -25,6 +25,7 @@ class JobStatus(str, Enum):
     PREPARING = "preparing"  # 유튜브 오디오 받기 / 업로드 파일 준비
     TRANSCRIBING = "transcribing"
     DIARIZING = "diarizing"
+    CORRECTING = "correcting"  # 교정 사전·발음 맞추기·용어 찾기
     SUMMARIZING = "summarizing"
     DONE = "done"
     FAILED = "failed"
@@ -37,9 +38,10 @@ class JobStatus(str, Enum):
 # 정상 흐름에서 허용하는 전이. 실패(FAILED)는 끝나지 않은 어느 상태에서든 갈 수 있다.
 _TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.QUEUED: frozenset({JobStatus.PREPARING}),
-    JobStatus.PREPARING: frozenset({JobStatus.TRANSCRIBING, JobStatus.SUMMARIZING}),
-    JobStatus.TRANSCRIBING: frozenset({JobStatus.DIARIZING, JobStatus.SUMMARIZING}),
-    JobStatus.DIARIZING: frozenset({JobStatus.SUMMARIZING}),
+    JobStatus.PREPARING: frozenset({JobStatus.TRANSCRIBING, JobStatus.CORRECTING, JobStatus.SUMMARIZING}),
+    JobStatus.TRANSCRIBING: frozenset({JobStatus.DIARIZING, JobStatus.CORRECTING, JobStatus.SUMMARIZING}),
+    JobStatus.DIARIZING: frozenset({JobStatus.CORRECTING, JobStatus.SUMMARIZING}),
+    JobStatus.CORRECTING: frozenset({JobStatus.SUMMARIZING}),
     JobStatus.SUMMARIZING: frozenset({JobStatus.DONE}),
 }
 
@@ -47,11 +49,25 @@ _TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
 _STAGE_RANGES: dict[JobStatus, tuple[float, float]] = {
     JobStatus.QUEUED: (0.0, 0.0),
     JobStatus.PREPARING: (0.0, 0.1),
-    JobStatus.TRANSCRIBING: (0.1, 0.7),
-    JobStatus.DIARIZING: (0.7, 0.8),
+    JobStatus.TRANSCRIBING: (0.1, 0.65),
+    JobStatus.DIARIZING: (0.65, 0.75),
+    JobStatus.CORRECTING: (0.75, 0.8),
     JobStatus.SUMMARIZING: (0.8, 1.0),
     JobStatus.DONE: (1.0, 1.0),
 }
+
+
+@dataclass
+class StageRecord:
+    """한 단계가 언제 시작해 언제 끝났는지. 끝나지 않았으면 ended_at 이 None."""
+
+    status: JobStatus
+    started_at: datetime
+    ended_at: datetime | None = None
+    failed: bool = False
+
+    def seconds(self, now: datetime) -> float:
+        return max(((self.ended_at or now) - self.started_at).total_seconds(), 0.0)
 
 
 @dataclass(frozen=True)
@@ -122,6 +138,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def now_utc() -> datetime:
+    return _now()
+
+
 @dataclass
 class Job:
     id: str
@@ -145,6 +165,9 @@ class Job:
     based_on: str | None = None  # 다시 요약한 작업이면 원래 작업 ID
     summary: Summary | None = None
     engine: str | None = None  # 받아쓰기에 실제로 쓴 엔진·장치 (예: "faster-whisper large-v3-turbo / cuda")
+    media_seconds: float | None = None  # 원본 음성 길이. 유튜브 정보나 받아쓰기 결과에서 알게 된다
+    stages: list[StageRecord] = field(default_factory=list)  # 지나간 단계와 걸린 시간
+    stage_fraction: float = 0.0  # 지금 단계 안에서의 진행률(0~1)
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
 
@@ -177,7 +200,11 @@ class Job:
         allowed = _TRANSITIONS.get(self.status, frozenset())
         if status not in allowed:
             raise DomainError(f"작업 상태를 {self.status.value} → {status.value} 로 바꿀 수 없습니다.")
+        now = _now()
+        self._close_stage(now)
+        self.stages.append(StageRecord(status, now))
         self.status = status
+        self.stage_fraction = 0.0
         self.progress = max(self.progress, _STAGE_RANGES[status][0])
         self.message = message
         self._touch()
@@ -188,6 +215,7 @@ class Job:
             return
         start, end = _STAGE_RANGES[self.status]
         fraction = min(max(fraction, 0.0), 1.0)
+        self.stage_fraction = max(self.stage_fraction, fraction)
         self.progress = max(self.progress, start + (end - start) * fraction)
         if message:
             self.message = message
@@ -209,6 +237,7 @@ class Job:
             raise DomainError("요약이 비어 있어 완료할 수 없습니다.")
         self.transcript = transcript
         self.summary = summary
+        self._close_stage(_now())
         self.status = JobStatus.DONE
         self.progress = 1.0
         self.message = "완료"
@@ -217,6 +246,7 @@ class Job:
     def fail(self, error: str) -> None:
         if self.status.is_terminal:
             return
+        self._close_stage(_now(), failed=True)
         self.status = JobStatus.FAILED
         self.error = error or "알 수 없는 오류"
         self.message = "실패"
@@ -229,6 +259,11 @@ class Job:
     def note(self, note: str) -> None:
         self.notes.append(note)
         self._touch()
+
+    def _close_stage(self, now: datetime, failed: bool = False) -> None:
+        if self.stages and self.stages[-1].ended_at is None:
+            self.stages[-1].ended_at = now
+            self.stages[-1].failed = failed
 
     def _touch(self) -> None:
         self.updated_at = _now()

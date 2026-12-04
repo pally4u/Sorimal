@@ -10,9 +10,10 @@ from ..domain.autocorrect import auto_correct
 from ..domain.corrections import apply_corrections, describe_counts
 from ..domain.document import DEFAULT_DOCUMENT_TYPE, DocumentType
 from ..domain.errors import DomainError
+from ..domain.eta import Estimate, estimate_for_media, estimate_remaining, stage_samples
 from ..domain.glossary import glossary_for
 from ..domain.hints import extract_terms, merge_terms, parse_terms
-from ..domain.models import Job, JobStatus, ProcessingMode, SourceType, Summary, Transcript
+from ..domain.models import Job, JobStatus, ProcessingMode, SourceType, Summary, Transcript, now_utc
 from ..domain.policy import ensure_audio_filename, is_youtube_url, validate_job_request
 from ..domain.providers import ProviderKind
 from ..domain.segmentation import section_budget
@@ -32,6 +33,7 @@ from .ports import (
     ProgressCallback,
     ResultStore,
     SettingsRepository,
+    SpeedHistory,
     TaskRunner,
     TranscribeOptions,
     Transcriber,
@@ -76,6 +78,7 @@ class JobService:
         store: ResultStore,
         runner: TaskRunner,
         embedders: EmbedderFactory | None = None,
+        history: SpeedHistory | None = None,
     ) -> None:
         self._jobs = jobs
         self._settings = settings
@@ -86,6 +89,7 @@ class JobService:
         self._store = store
         self._runner = runner
         self._embedders = embedders
+        self._history = history
 
     # ---- 조회 ----
     def get(self, job_id: str) -> Job:
@@ -96,6 +100,23 @@ class JobService:
 
     def list(self) -> list[Job]:
         return sorted(self._jobs.list(), key=lambda j: j.created_at, reverse=True)
+
+    def estimate(self, job: Job) -> Estimate:
+        """남은 처리 시간. 근거가 없으면 remaining=None."""
+        return estimate_remaining(job, self._samples(), now_utc())
+
+    def estimate_for_media(self, media_seconds: float) -> float | None:
+        """원본 길이만으로 받아쓰기(Whisper)·바로잡기·요약에 걸릴 시간. 이 PC 기록이 없으면 None."""
+        return estimate_for_media(self._samples(), media_seconds, ("transcribing:whisper", "correcting", "summarizing"))
+
+    def _samples(self):
+        if self._history is None:
+            return []
+        try:
+            return self._history.load()
+        except OSError as exc:
+            log.warning("속도 기록을 읽지 못했습니다: %s", exc)
+            return []
 
     def output_path(self, job_id: str, kind: str) -> Path:
         self.get(job_id)
@@ -182,6 +203,7 @@ class JobService:
         job.terms = original.terms
         job.engine = original.engine
         job.based_on = original.id
+        job.media_seconds = original.media_seconds or base.duration
         self._jobs.add(job)
         self._runner.submit(self._run_resummary, job, base, settings)
         return job
@@ -219,6 +241,7 @@ class JobService:
             job.fail(f"예상하지 못한 오류: {type(exc).__name__}: {exc}")
         finally:
             self._save_outputs(job)
+            self._record_speed(job)
             try:
                 self._store.cleanup_workdir(job.id)
             except OSError as exc:
@@ -231,6 +254,7 @@ class JobService:
             job.report_stage_progress(0.0, "유튜브 오디오를 받는 중")
             downloaded = self._downloader.download(cmd.url, workdir, self._progress(job))
             job.title = downloaded.title
+            job.media_seconds = downloaded.duration
             auto = extract_terms(downloaded.title, downloaded.description, downloaded.chapters)
             return _Prepared(downloaded.path, auto)
         assert cmd.upload_path is not None
@@ -266,6 +290,8 @@ class JobService:
         for warning in result.warnings:
             job.warn(warning)
         transcript = result.transcript
+        if transcript.duration:
+            job.media_seconds = transcript.duration
         if transcript.is_empty:
             raise TranscribeError("받아쓴 내용이 0건입니다. 무음이거나 말소리가 없는 파일일 수 있습니다.")
 
@@ -282,7 +308,7 @@ class JobService:
         self._summarize(job, transcript, settings)
 
     def _run_direct(self, job: Job, audio: Path, settings: Settings) -> None:
-        job.advance(JobStatus.SUMMARIZING, "AI 가 음성을 받아쓰는 중")
+        job.advance(JobStatus.TRANSCRIBING, "AI 가 음성을 받아쓰는 중")
         llm = self._llm_factory.audio_llm(settings.llm)
         job.engine = f"{llm.provider.label} {llm.model} (AI 직접 분석)"
         raw = llm.analyze_audio(audio, DIRECT_SYSTEM_PROMPT, direct_audio_prompt(job.diarize, job.num_speakers, job.terms))
@@ -299,6 +325,7 @@ class JobService:
 
     def _correct(self, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
         """교정 사전 → 발음 맞추기(용어집) → 용어 찾기(LLM)를 적용하고 원문 결함(환각 문구·반복·빈틈)을 경고로 남긴다."""
+        job.advance(JobStatus.CORRECTING, "표기를 바로잡는 중")
         original = transcript
         transcript = self._apply_dictionary(job, transcript, settings)
         transcript = self._apply_glossary(job, transcript, settings)
@@ -347,7 +374,7 @@ class JobService:
         found: list[str] = []
         failed = rejected = 0
         for n, group in enumerate(groups, 1):
-            job.report_stage_progress(1.0, f"틀리게 받아써진 용어를 찾는 중 ({n}/{len(groups)})")
+            job.report_stage_progress((n - 1) / len(groups), f"틀리게 받아써진 용어를 찾는 중 ({n}/{len(groups)})")
             spellings = [(s.text, s.count, s.context) for s in group.spellings]
             try:
                 raw = llm.complete_json(TERM_SYSTEM_PROMPT, term_prompt(spellings), TERM_SCHEMA)
@@ -409,6 +436,18 @@ class JobService:
             self._transcriber.release()
         except Exception as exc:  # noqa: BLE001
             job.warn(f"받아쓰기 모델을 메모리에서 내리지 못했습니다: {type(exc).__name__}: {exc}")
+
+    def _record_speed(self, job: Job) -> None:
+        """끝난 작업의 단계별 속도를 남긴다. 기록이 실패해도 작업 결과는 그대로 둔다."""
+        if self._history is None:
+            return
+        samples = stage_samples(job, now_utc())
+        if not samples:
+            return
+        try:
+            self._history.add(samples)
+        except OSError as exc:
+            log.warning("속도 기록을 저장하지 못했습니다: %s", exc)
 
     def _save_outputs(self, job: Job) -> None:
         if job.transcript is None:

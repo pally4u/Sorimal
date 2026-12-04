@@ -10,7 +10,7 @@ from .application.settings_service import SettingsService
 from .infrastructure.diarization import PyannoteDiarizer
 from .infrastructure.embedding import OllamaEmbedderFactory
 from .infrastructure.llm.factory import SdkLlmFactory
-from .infrastructure.storage import FileResultStore, InMemoryJobRepository, JsonSettingsRepository
+from .infrastructure.storage import FileResultStore, InMemoryJobRepository, JsonSettingsRepository, JsonSpeedHistory
 from .infrastructure.whisper import FasterWhisperTranscriber
 from .infrastructure.youtube import YtDlpDownloader
 from .presentation.api import Container
@@ -66,6 +66,7 @@ def build_container(home: Path | None = None, extra_hosts: set[str] | None = Non
         store=store,
         runner=runner,
         embedders=embedders,
+        history=JsonSpeedHistory(home / "speed_history.json"),
     )
     settings = SettingsService(settings_repo, llm_factory, transcriber, diarizer, embedders)
     container = Container(jobs=jobs, settings=settings, store=store)

@@ -12,7 +12,8 @@ from ..application.settings_service import (
     SettingsUpdate,
     SettingsView,
 )
-from ..domain.models import Job
+from ..domain.eta import Estimate, timeline
+from ..domain.models import Job, now_utc
 from ..domain.providers import ProviderKind
 from ..domain.settings import WhisperDevice, WhisperPreset, WhisperSpeed
 
@@ -124,6 +125,12 @@ class TermsOut(BaseModel):
     terms: list[str]
 
 
+class StageOut(BaseModel):
+    status: str
+    state: str
+    seconds: float | None
+
+
 class JobSummaryOut(BaseModel):
     id: str
     title: str | None
@@ -143,9 +150,16 @@ class JobSummaryOut(BaseModel):
     based_on: str | None
     created_at: datetime
     updated_at: datetime
+    media_seconds: float | None
+    eta_seconds: float | None  # None = 예상할 근거가 없음
+    eta_partial: bool  # True = 일부 단계는 근거가 없어 뺀 값
+    candidate_count: int
+    stage_fraction: float  # 지금 단계 안에서의 진행률(0~1)
+    stages: list[StageOut]
 
     @classmethod
-    def build(cls, job: Job) -> "JobSummaryOut":
+    def build(cls, job: Job, estimate: Estimate) -> "JobSummaryOut":
+        now = now_utc()
         return cls(
             id=job.id,
             title=job.title,
@@ -165,6 +179,15 @@ class JobSummaryOut(BaseModel):
             based_on=job.based_on,
             created_at=job.created_at,
             updated_at=job.updated_at,
+            media_seconds=job.media_seconds,
+            eta_seconds=None if estimate.remaining is None else round(estimate.remaining, 1),
+            eta_partial=estimate.partial,
+            candidate_count=len(job.candidates),
+            stage_fraction=round(job.stage_fraction, 4),
+            stages=[
+                StageOut(status=v.status.value, state=v.state, seconds=None if v.seconds is None else round(v.seconds, 1))
+                for v in timeline(job, now)
+            ],
         )
 
 
@@ -184,12 +207,13 @@ class JobDetailOut(JobSummaryOut):
     summary_stats: dict | None
     language: str | None
     raw_transcript_available: bool
+    raw_transcript: str | None  # 교정 전 원문(바뀐 것이 있을 때만)
     terms: list[str]
     candidates: list[CandidateOut]
 
     @classmethod
-    def build(cls, job: Job) -> "JobDetailOut":
-        base = JobSummaryOut.build(job).model_dump()
+    def build(cls, job: Job, estimate: Estimate) -> "JobDetailOut":
+        base = JobSummaryOut.build(job, estimate).model_dump()
         return cls(
             **base,
             transcript=job.transcript.plain_text() if job.transcript else None,
@@ -199,6 +223,7 @@ class JobDetailOut(JobSummaryOut):
             summary_stats=job.summary.stats if job.summary else None,
             language=job.transcript.language if job.transcript else None,
             raw_transcript_available=job.raw_transcript is not None,
+            raw_transcript=job.raw_transcript.plain_text() if job.raw_transcript else None,
             terms=list(job.terms),
             candidates=[
                 CandidateOut(
@@ -207,6 +232,11 @@ class JobDetailOut(JobSummaryOut):
                 for v in job.candidates
             ],
         )
+
+
+class EstimateOut(BaseModel):
+    media_seconds: float
+    seconds: float | None  # None = 이 PC 에서 끝낸 작업 기록이 아직 없음
 
 
 class ModelsOut(BaseModel):

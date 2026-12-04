@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -23,6 +23,7 @@ from .schemas import (
     TermsIn,
     TermsOut,
     EmbeddingStatusOut,
+    EstimateOut,
     JobDetailOut,
     JobSummaryOut,
     ModelsOut,
@@ -146,19 +147,24 @@ def create_app(container: Container) -> FastAPI:
             doc_type=document_type,
             terms_text=terms,
         )
-        return JobSummaryOut.build(container.jobs.create(command))
+        return _summary(container, container.jobs.create(command))
 
     @app.get("/api/jobs", response_model=list[JobSummaryOut])
     def list_jobs() -> list[JobSummaryOut]:
-        return [JobSummaryOut.build(job) for job in container.jobs.list()]
+        return [_summary(container, job) for job in container.jobs.list()]
 
     @app.get("/api/jobs/{job_id}", response_model=JobDetailOut)
     def get_job(job_id: str) -> JobDetailOut:
-        return JobDetailOut.build(container.jobs.get(job_id))
+        job = container.jobs.get(job_id)
+        return JobDetailOut.build(job, container.jobs.estimate(job))
 
     @app.post("/api/jobs/{job_id}/resummarize", response_model=JobSummaryOut, status_code=201)
     def resummarize(job_id: str) -> JobSummaryOut:
-        return JobSummaryOut.build(container.jobs.resummarize(job_id))
+        return _summary(container, container.jobs.resummarize(job_id))
+
+    @app.get("/api/estimate", response_model=EstimateOut)
+    def estimate(media_seconds: float = Query(..., gt=0, le=24 * 3600)) -> EstimateOut:
+        return EstimateOut(media_seconds=media_seconds, seconds=container.jobs.estimate_for_media(media_seconds))
 
     @app.get("/api/jobs/{job_id}/download/{kind}")
     def download(job_id: str, kind: str) -> FileResponse:
@@ -171,6 +177,10 @@ def create_app(container: Container) -> FastAPI:
         return FileResponse(path, filename=filename, media_type="text/plain; charset=utf-8")
 
     return app
+
+
+def _summary(container: Container, job) -> JobSummaryOut:
+    return JobSummaryOut.build(job, container.jobs.estimate(job))
 
 
 def _save_upload(file: UploadFile, container: Container, suffix: str) -> Path:

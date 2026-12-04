@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ from ..application.errors import SettingsError
 from ..domain.corrections import add_rule, make_rule
 from ..domain.glossary import parse_user_glossary
 from ..domain.errors import DomainError
+from ..domain.eta import MAX_SAMPLES, StageSample
 from ..domain.models import Job
 from ..domain.providers import ProviderKind
 from ..domain.settings import (
@@ -30,6 +32,8 @@ from ..domain.settings import (
     default_provider_config,
     default_settings,
 )
+
+log = logging.getLogger(__name__)
 
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 OUTPUT_FILES = {
@@ -162,6 +166,43 @@ def settings_from_dict(data: dict) -> Settings:
     )
     settings.validate()
     return settings
+
+
+class JsonSpeedHistory:
+    """끝난 작업의 단계별 속도(원본 길이·걸린 초)를 JSON 파일에 남긴다. 원문·제목은 넣지 않는다."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    def load(self) -> list[StageSample]:
+        with self._lock:
+            return self._read()
+
+    def add(self, samples: list[StageSample]) -> None:
+        with self._lock:
+            kept = (self._read() + list(samples))[-MAX_SAMPLES:]
+            _atomic_write(self._path, json.dumps([asdict(s) for s in kept], ensure_ascii=False, indent=1))
+
+    def _read(self) -> list[StageSample]:
+        if not self._path.is_file():
+            return []
+        try:
+            rows = json.loads(self._path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            # 깨진 기록은 버리고 새로 쌓는다(예상 시간만 잠시 '계산 중'이 된다)
+            log.warning("속도 기록 파일을 읽지 못해 비우고 다시 쌓습니다: %s", exc)
+            return []
+        samples = []
+        skipped = 0
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                samples.append(StageSample(str(row["key"]), float(row["media_seconds"]), float(row["seconds"])))
+            except (KeyError, TypeError, ValueError):
+                skipped += 1
+        if skipped:
+            log.warning("속도 기록 %d건 중 %d건은 형식이 맞지 않아 뺐습니다.", len(samples) + skipped, skipped)
+        return samples
 
 
 class InMemoryJobRepository:
