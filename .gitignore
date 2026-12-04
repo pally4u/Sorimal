@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Sorimal 실행 데이터(설정·키·결과는 기본적으로 ~/.sorimal 에 저장되지만, SORIMAL_HOME 을 저장소 안으로 잡았을 때를 대비)
+.sorimal/
+settings.json
+*.env
+.env
+
+# 음성·영상 파일
+*.wav
+*.mp3
+*.m4a
+*.webm
+*.mp4
+*.opus
+*.flac
+*.ogg
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

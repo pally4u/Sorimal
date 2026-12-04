@@ -1,0 +1,50 @@
+[project]
+name = "sorimal"
+version = "0.1.0"
+description = "유튜브 영상·음성 파일을 로컬 Whisper로 받아쓰고, 원하는 LLM으로 요약하는 로컬 웹 도구"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Sorimal contributors" }]
+keywords = ["whisper", "speech-to-text", "summarization", "youtube", "diarization", "korean"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7",
+    "yt-dlp[default]>=2025.11.12",
+    "faster-whisper>=1.1.0",
+    "openai>=1.50",
+    "google-genai>=1.0",
+    "anthropic>=0.70",
+    "ollama>=0.4",
+]
+
+[project.optional-dependencies]
+# 화자 구분은 torch 를 끌어오므로(수 GB) 필요한 사람만 설치한다.
+diarization = ["pyannote.audio>=3.3"]
+dev = ["pytest>=8.0", "httpx>=0.27"]
+
+[project.scripts]
+sorimal = "sorimal.__main__:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sorimal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = [
+    "smoke: 실제 모델·외부 프로그램을 쓰는 느린 검증 (기본 실행에서 제외)",
+]
+addopts = "-m 'not smoke'"
