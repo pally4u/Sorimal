@@ -1,0 +1,8 @@
+# 받아쓴 원문·요약·작업 결과는 로컬에만 둔다(커밋·push 차단). POSIX ERE.
+(^|/)\.sorimal/
+(^|/)outputs/
+(^|/)work/
+_원문(_교정전)?\.txt$
+_요약\.md$
+원문.*\.txt$
+^docs/review-

@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> None:
         os.environ["SORIMAL_HOME"] = args.home
     import uvicorn
 
-    from .bootstrap import build_container, data_home
+    from .bootstrap import DataHomeError, build_container, data_home
     from .presentation.api import create_app
 
     extra_hosts = None
@@ -44,7 +44,11 @@ def main(argv: list[str] | None = None) -> None:
             "작업 결과에 접근할 수 있습니다."
         )
         extra_hosts = {args.host}
-    app = create_app(build_container(extra_hosts=extra_hosts))
+    try:
+        container = build_container(extra_hosts=extra_hosts)
+    except DataHomeError as exc:
+        raise SystemExit(f"시작하지 않음: {exc}") from None
+    app = create_app(container)
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     print(f"Sorimal {__version__} - {url}  (데이터 폴더: {data_home()})")
     if args.open:
