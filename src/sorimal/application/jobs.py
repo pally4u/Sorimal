@@ -55,7 +55,6 @@ class CreateJobCommand:
     rights_confirmed: bool = False
     doc_type: DocumentType = DEFAULT_DOCUMENT_TYPE
     terms_text: str = ""  # 사용자가 넣은 고유명사·용어(줄바꿈·쉼표로 구분)
-    use_captions: bool = True  # 유튜브 자막(올린 사람 → 자동 생성 원래 언어)이 있으면 받아쓰기 대신 쓴다
 
 
 @dataclass(frozen=True)
@@ -268,10 +267,10 @@ class JobService:
         workdir = self._store.workdir(job.id)
         if cmd.source_type is SourceType.YOUTUBE:
             assert cmd.url is not None
-            if cmd.use_captions:
-                prepared = self._from_captions(job, cmd.url, settings)
-                if prepared is not None:
-                    return prepared
+            # 유튜브 자막이 있으면 늘 그것을 쓴다(선택 사항이 아니다). 없을 때만 오디오를 받아 받아쓴다.
+            prepared = self._from_captions(job, cmd.url, settings)
+            if prepared is not None:
+                return prepared
             job.report_stage_progress(0.0, "유튜브 오디오를 받는 중")
             downloaded = self._downloader.download(cmd.url, workdir, self._progress(job))
             job.title = downloaded.title

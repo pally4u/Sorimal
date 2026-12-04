@@ -125,7 +125,6 @@ def create_app(container: Container) -> FastAPI:
         rights_confirmed: bool = Form(False),
         doc_type: str | None = Form(None),
         terms: str = Form("", max_length=4000),
-        use_captions: bool = Form(True),
         file: UploadFile | None = File(None),
     ) -> JobSummaryOut:
         document_type = DocumentType.parse(doc_type)  # 파일을 저장하기 전에 검사한다
@@ -147,7 +146,6 @@ def create_app(container: Container) -> FastAPI:
             rights_confirmed=rights_confirmed,
             doc_type=document_type,
             terms_text=terms,
-            use_captions=use_captions,
         )
         return _summary(container, container.jobs.create(command))
 

@@ -346,7 +346,6 @@ intake.addEventListener("submit", async (e) => {
     fd.append("url", $("#src").value.trim());
     fd.append("rights_confirmed", "true");
     fd.append("mode", "whisper");
-    fd.append("use_captions", $("#use-captions").checked ? "true" : "false");
   } else {
     fd.append("source_type", "audio_file");
     fd.append("file", pickedFile);

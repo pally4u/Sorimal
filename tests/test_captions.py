@@ -1,5 +1,5 @@
 """유튜브 자막: 영상 언어에 맞는 자막(올린 사람 → 자동 생성 원래 언어)이 있으면 받아쓰기 없이 자막으로 요약한다."""
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -183,12 +183,9 @@ def test_자동_생성_자막은_받아쓰기처럼_발음_맞추기까지_모�
     assert not any("교정 사전만 적용" in n for n in job.notes)
 
 
-def test_자막을_쓰지_않기로_하면_받아쓴다(tmp_path):
-    downloader = FakeDownloader(captions=_captions())
-    jobs, transcriber, _ = _service(tmp_path, downloader)
-    job = _youtube(jobs, use_captions=False)
-    assert job.status is S.DONE and not job.from_captions
-    assert downloader.caption_calls == [] and downloader.calls == [URL] and len(transcriber.calls) == 1
+def test_자막_사용은_선택_사항이_아니다():
+    # 자막이 있으면 늘 쓰고 없을 때만 받아쓴다 — 끄는 옵션을 두지 않는다
+    assert "use_captions" not in {f.name for f in fields(CreateJobCommand)}
 
 
 def test_자막이_없으면_받아쓰고_이유를_남긴다(tmp_path):
@@ -265,7 +262,7 @@ def client(tmp_path):
     return TestClient(create_app(container))
 
 
-def test_API는_자막_사용을_받고_자막_여부를_돌려준다(client):
+def test_API는_자막이_있으면_늘_자막으로_요약하고_자막_여부를_돌려준다(client):
     base = {"source_type": "youtube", "url": URL, "rights_confirmed": "true"}
     created = client.post("/api/jobs", data=base, headers=H)
     assert created.status_code == 201, created.text
@@ -273,8 +270,9 @@ def test_API는_자막_사용을_받고_자막_여부를_돌려준다(client):
     assert detail["from_captions"] is True and detail["caption_source"] == "uploader"
     assert [s["status"] for s in detail["stages"]] == ["preparing", "correcting", "summarizing"]
 
-    off = client.post("/api/jobs", data={**base, "use_captions": "false"}, headers=H).json()
-    assert off["from_captions"] is False
+    # 예전 화면이 보내던 끄기 값이 와도 자막을 쓴다(옵션이 없어졌다)
+    old = client.post("/api/jobs", data={**base, "use_captions": "false"}, headers=H).json()
+    assert old["from_captions"] is True
 
 
 # ---- yt-dlp 어댑터 (인프라): 올린 사람 자막 → 자동 생성 원래 언어(-orig). 번역 트랙은 쓰지 않는다 ----
@@ -363,3 +361,20 @@ def test_어댑터는_원래_언어_표시가_없는_자동_생성_자막은_쓰
     })
     lookup = YtDlpDownloader().captions(URL, "ko")
     assert opened == [] and lookup.language is None and lookup.source is None and lookup.segments == ()
+
+
+def test_어댑터는_원래_언어_트랙이_여럿이면_영상_언어_표시를_믿지_않고_자막을_쓰지_않는다(monkeypatch):
+    from sorimal.infrastructure.youtube import YtDlpDownloader
+
+    opened = _fake_ytdlp(monkeypatch, {
+        "title": "가상 영상", "language": "en-US", "subtitles": {},
+        "automatic_captions": {
+            "en-US-orig": [{"ext": "vtt", "url": "https://x/en-orig.vtt"}],
+            "ko-orig": [{"ext": "vtt", "url": "https://x/ko-orig.vtt"}],
+        },
+    })
+    # 한국어로 말하는 영상이 en-US 로 표시된 실례가 있어 영상 언어로 고르지 않는다(받아쓰기로 간다)
+    assert YtDlpDownloader().captions(URL, None).source is None and opened == []
+    # 받아쓰기 언어를 정해 두면 그 트랙을 쓴다
+    lookup = YtDlpDownloader().captions(URL, "ko")
+    assert opened == ["https://x/ko-orig.vtt"] and lookup.language == "ko" and lookup.source is CaptionSource.AUTO

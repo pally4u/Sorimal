@@ -36,7 +36,8 @@ def pick_auto_caption_language(original_languages: tuple[str, ...], setting_lang
     """자동 생성 자막의 원래 언어 트랙 중 쓸 언어. 없으면 None.
 
     받아쓰기 언어를 설정했으면 그 언어 트랙만, 설정이 자동이면 원래 언어 트랙이 하나뿐일 때만 쓴다
-    (여럿이면 어느 것이 영상의 말인지 알 수 없다).
+    (여럿이면 어느 것이 영상의 말인지 알 수 없다). 유튜브의 영상 언어(info["language"])로 고르지 않는다 —
+    한국어로 말하는 영상이 en-US 로 표시된 실례가 있다(L-20261204-pally4u-7).
     """
     tracks = tuple(code for code in original_languages if code and code.strip())
     if setting_language and setting_language.strip():
