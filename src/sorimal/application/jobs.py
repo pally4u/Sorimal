@@ -288,7 +288,7 @@ class JobService:
         없거나 확인하지 못하면 None(음성을 받아쓴다). 자막 관련 기록은 "자막:" 으로 시작한다(화면이 단계별로 나눈다)."""
         job.report_stage_progress(0.0, "유튜브 자막을 확인하는 중")
         try:
-            lookup = self._downloader.captions(url, settings.whisper.language or None)
+            lookup = self._downloader.captions(url, settings.whisper.fixed_language)
         except DownloadError as exc:
             job.warn(f"자막: 유튜브 자막을 확인하지 못해 음성을 받아썼습니다 — {exc}")
             return None
@@ -327,7 +327,7 @@ class JobService:
         options = TranscribeOptions(
             model=settings.whisper.preset.model_name,
             device=settings.whisper.device,
-            language=settings.whisper.language or None,
+            language=settings.whisper.fixed_language,
             speed=settings.whisper.speed,
             hotwords=job.terms,
         )

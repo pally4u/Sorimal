@@ -7,7 +7,7 @@ from ..domain.corrections import add_rule, format_rules, make_rule, parse_rules
 from ..domain.glossary import BASE_GLOSSARY, parse_user_glossary
 from ..domain.errors import DomainError
 from ..domain.providers import ProviderKind
-from ..domain.settings import Settings, WhisperDevice, WhisperPreset, WhisperSpeed
+from ..domain.settings import Settings, WhisperDevice, WhisperPreset, WhisperSpeed, normalize_language
 from .errors import LlmError
 from .ports import Diarizer, EmbedderFactory, EmbeddingStatus, LlmFactory, SettingsRepository, Transcriber
 
@@ -77,7 +77,7 @@ class SettingsUpdate:
     ollama_think: bool | None = None
     whisper_device: WhisperDevice | None = None
     whisper_preset: WhisperPreset | None = None
-    whisper_language: str | None = None  # 빈 문자열이면 자동 감지
+    whisper_language: str | None = None  # 'auto' 면 자동 감지, 빈 문자열이면 기본(ko)
     whisper_speed: WhisperSpeed | None = None
     hf_token: str | None = None  # 빈 문자열이면 삭제
     embedding_enabled: bool | None = None
@@ -144,7 +144,7 @@ class SettingsService:
         if update.whisper_preset is not None:
             settings.whisper.preset = update.whisper_preset
         if update.whisper_language is not None:
-            settings.whisper.language = update.whisper_language.strip().lower()
+            settings.whisper.language = normalize_language(update.whisper_language)
         if update.hf_token is not None:
             settings.diarization.hf_token = update.hf_token.strip()
         if update.corrections_text is not None:

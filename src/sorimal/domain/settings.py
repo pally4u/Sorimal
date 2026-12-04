@@ -102,12 +102,28 @@ class LlmSettings:
         return DEFAULT_CHUNK_CHARS.get(self.provider, CLOUD_CHUNK_CHARS)
 
 
+AUTO_LANGUAGE = "auto"  # 받아쓰기 언어 자동 감지
+DEFAULT_WHISPER_LANGUAGE = "ko"
+
+
+def normalize_language(value: str | None) -> str:
+    """받아쓰기 언어 코드를 정리한다. 빈 값은 기본(ko), 'auto' 는 자동 감지."""
+    code = (value or "").strip().lower()
+    return code or DEFAULT_WHISPER_LANGUAGE
+
+
 @dataclass
 class WhisperSettings:
     device: WhisperDevice = WhisperDevice.AUTO
     preset: WhisperPreset = WhisperPreset.BALANCED
-    language: str = ""  # 빈 값이면 자동 감지
+    language: str = DEFAULT_WHISPER_LANGUAGE  # 'auto' 면 자동 감지. 유튜브 자막 언어 고르기에도 쓴다
     speed: WhisperSpeed = WhisperSpeed.FAST
+
+    @property
+    def fixed_language(self) -> str | None:
+        """정해 둔 언어 코드. 자동 감지면 None."""
+        code = normalize_language(self.language)
+        return None if code == AUTO_LANGUAGE else code
 
 
 @dataclass
@@ -139,8 +155,8 @@ class Settings:
             raise DomainError(f"나눠 보낼 글자 수는 {MIN_CHUNK_CHARS} 이상이어야 합니다.")
         if self.llm.ollama_num_ctx < MIN_OLLAMA_NUM_CTX:
             raise DomainError(f"Ollama 컨텍스트 길이는 {MIN_OLLAMA_NUM_CTX} 이상이어야 합니다.")
-        if self.whisper.language and not self.whisper.language.isalpha():
-            raise DomainError("받아쓰기 언어는 'ko', 'en' 같은 언어 코드로 입력하세요(빈 값은 자동 감지).")
+        if not normalize_language(self.whisper.language).isalpha():
+            raise DomainError("받아쓰기 언어는 'ko', 'en' 같은 언어 코드나 'auto'(자동 감지)로 입력하세요.")
 
 
 def default_provider_config(kind: ProviderKind) -> ProviderConfig:

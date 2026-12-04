@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sorimal 소리말</title>
-  <link rel="stylesheet" href="/static/style.css?v=ui-20261204f">
+  <link rel="stylesheet" href="/static/style.css?v=ui-20261204g">
 </head>
 <body>
 <div class="app">
@@ -175,8 +175,15 @@
                 <p class="hint">빠르게는 실측 약 1.6배 빠르고, 차이는 대부분 고유명사 표기입니다.</p>
               </div>
               <div class="field">
-                <label for="whisper-language">언어 코드</label>
-                <input id="whisper-language" placeholder="비우면 자동 감지 (예: ko)">
+                <label for="whisper-language">영상·음성 언어</label>
+                <select id="whisper-language">
+                  <option value="ko">한국어 (ko) — 기본</option>
+                  <option value="en">영어 (en)</option>
+                  <option value="ja">일본어 (ja)</option>
+                  <option value="zh">중국어 (zh)</option>
+                  <option value="auto">자동 감지</option>
+                </select>
+                <p class="hint">받아쓰기와 유튜브 자막 고르기에 씁니다. 자동 감지면 자막 언어가 여럿인 영상은 자막 대신 받아씁니다.</p>
               </div>
             </div>
           </section>
@@ -324,6 +331,6 @@
   </div>
 </template>
 
-<script src="/static/app.js?v=ui-20261204f"></script>
+<script src="/static/app.js?v=ui-20261204g"></script>
 </body>
 </html>

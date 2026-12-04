@@ -786,7 +786,11 @@ function fillSettingsForm() {
   renderProviderFields();
   $("#whisper-device").value = settings.whisper_device;
   $("#whisper-preset").value = settings.whisper_preset;
-  $("#whisper-language").value = settings.whisper_language;
+  const lang = $("#whisper-language");
+  if (![...lang.options].some((o) => o.value === settings.whisper_language)) {
+    lang.add(new Option(`${settings.whisper_language} (직접 정한 값)`, settings.whisper_language));
+  }
+  lang.value = settings.whisper_language;
   $("#whisper-speed").value = settings.whisper_speed;
   $("#cuda-note").textContent = settings.cuda_available ? "이 PC 에서 GPU(CUDA)를 찾았습니다." : "GPU(CUDA)를 찾지 못했습니다. 자동이면 CPU 로 실행합니다.";
   $("#hf-token").value = "";
@@ -1011,7 +1015,7 @@ function collectSettings() {
     summary_language: $("#summary-language").value,
     whisper_device: $("#whisper-device").value,
     whisper_preset: $("#whisper-preset").value,
-    whisper_language: $("#whisper-language").value.trim(),
+    whisper_language: $("#whisper-language").value,
     chunk_chars: $("#chunk-chars").value.trim() ? Number($("#chunk-chars").value) : 0,
     ollama_num_ctx: Number($("#ollama-num-ctx").value) || settings.ollama_num_ctx,
     ollama_think: $("#ollama-think").checked,

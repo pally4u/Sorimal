@@ -28,6 +28,7 @@ from ..domain.settings import (
     WhisperDevice,
     WhisperPreset,
     WhisperSettings,
+    normalize_language,
     WhisperSpeed,
     default_provider_config,
     default_settings,
@@ -140,7 +141,8 @@ def settings_from_dict(data: dict) -> Settings:
     whisper = WhisperSettings(
         device=WhisperDevice(w.get("device", WhisperDevice.AUTO.value)),
         preset=WhisperPreset(w.get("preset", WhisperPreset.BALANCED.value)),
-        language=w.get("language", ""),
+        # 예전 파일의 빈 값은 "자동 감지"를 고른 것이 아니라 그때 기본값이었다 — 지금 기본값(ko)으로 읽는다
+        language=normalize_language(w.get("language")),
         speed=WhisperSpeed(w.get("speed", WhisperSpeed.FAST.value)),
     )
     diarization = DiarizationSettings(hf_token=data.get("diarization", {}).get("hf_token", ""))
