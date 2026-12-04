@@ -130,6 +130,7 @@ class Settings:
     diarization: DiarizationSettings = field(default_factory=DiarizationSettings)
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
     corrections: tuple[CorrectionRule, ...] = ()  # 받아쓰기 교정 사전(틀린 표기 => 바른 표기)
+    glossary: tuple[str, ...] = ()  # 내 용어집(바른 표기만). 받아쓰기 힌트와 발음 맞추기에 쓴다
 
     def validate(self) -> None:
         if self.embedding.enabled and not self.embedding.model.strip():

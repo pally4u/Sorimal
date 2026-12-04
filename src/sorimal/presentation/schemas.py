@@ -49,6 +49,9 @@ class SettingsOut(BaseModel):
     embedding_model: str
     corrections_text: str
     corrections_count: int
+    glossary_text: str
+    glossary_count: int
+    base_glossary: list[str]
     cuda_available: bool
     diarization_available: bool
 
@@ -85,6 +88,7 @@ class SettingsIn(BaseModel):
     embedding_enabled: bool | None = None
     embedding_model: str | None = Field(default=None, max_length=200)
     corrections_text: str | None = Field(default=None, max_length=60000)
+    glossary_text: str | None = Field(default=None, max_length=20000)
 
     def to_update(self) -> SettingsUpdate:
         return SettingsUpdate(
@@ -102,6 +106,7 @@ class SettingsIn(BaseModel):
             embedding_enabled=self.embedding_enabled,
             embedding_model=self.embedding_model,
             corrections_text=self.corrections_text,
+            glossary_text=self.glossary_text,
         )
 
 

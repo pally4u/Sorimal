@@ -403,6 +403,10 @@ function fillSettingsForm() {
   $("#embedding-cmd").textContent = `ollama pull ${settings.embedding_model}`;
   $("#corrections").value = settings.corrections_text;
   $("#corrections-count").textContent = settings.corrections_count ? `(규칙 ${settings.corrections_count}개)` : "";
+  $("#glossary").value = settings.glossary_text;
+  $("#glossary-count").textContent = settings.glossary_count ? `(${settings.glossary_count}개)` : "";
+  $("#base-glossary-title").textContent = `기본 용어집 ${settings.base_glossary.length}개 (함께 쓰임)`;
+  $("#base-glossary").textContent = settings.base_glossary.join(" · ");
   checkEmbedding();
 }
 
@@ -610,6 +614,7 @@ function collectSettings() {
     embedding_enabled: $("#embedding-enabled").checked,
     embedding_model: $("#embedding-model").value.trim(),
     corrections_text: $("#corrections").value,
+    glossary_text: $("#glossary").value,
   };
   if ($("#hf-token-clear").checked) body.hf_token = "";
   else if ($("#hf-token").value.trim()) body.hf_token = $("#hf-token").value.trim();

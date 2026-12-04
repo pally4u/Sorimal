@@ -29,6 +29,7 @@ from sorimal.presentation.api import Container, create_app
 
 H = {"x-sorimal": "1"}
 SEGMENTS = [Segment(0.0, 2.0, "채치 GPT 와 엔트로픽 이야기."), Segment(2.0, 4.0, "채치GPT 는 대화형입니다.")]
+PLAIN = [Segment(0.0, 2.0, "오늘은 데이터 이야기를 합니다."), Segment(2.0, 4.0, "엔트로픽 발표도 있습니다.")]  # 용어집에 걸리는 틀린 표기 없음
 
 
 def _settings(rules: str = ""):
@@ -79,15 +80,36 @@ class TestCorrectionFlow:
         assert "ChatGPT" in prompts and "채치" not in prompts  # 요약 모델은 교정한 원문만 본다
 
     def test_맞는_표기가_0건이면_원문을_그대로_쓰고_알린다(self, tmp_path):
-        service, _ = _service(tmp_path, _settings("없는말 => 무관"))
+        service, _ = _service(tmp_path, _settings("없는말 => 무관"), transcriber=FakeTranscriber(PLAIN))
         job = _audio_job(service, tmp_path)
-        assert job.raw_transcript is None and "채치 GPT" in job.transcript.plain_text()
+        assert job.raw_transcript is None and job.transcript.plain_text() == "오늘은 데이터 이야기를 합니다.\n엔트로픽 발표도 있습니다."
         assert job.notes[-1] == "교정 사전: 규칙 1개 중 원문에 맞는 표기가 0건이었습니다."
 
     def test_사전이_비면_아무_기록도_없다(self, tmp_path):
-        service, _ = _service(tmp_path)
+        service, _ = _service(tmp_path, transcriber=FakeTranscriber(PLAIN))
         job = _audio_job(service, tmp_path)
         assert job.notes == [] and job.raw_transcript is None
+
+    def test_사전이_없어도_기본_용어집으로_발음이_비슷한_표기를_맞춘다(self, tmp_path):
+        service, parts = _service(tmp_path)
+        job = _audio_job(service, tmp_path)
+        assert job.status is JobStatus.DONE, job.error
+        assert job.transcript.plain_text() == "ChatGPT 와 엔트로픽 이야기.\nChatGPT 는 대화형입니다."
+        assert job.raw_transcript.plain_text() == "채치 GPT 와 엔트로픽 이야기.\n채치GPT 는 대화형입니다."
+        assert job.notes == [
+            "발음이 비슷한 표기 2곳을 용어집 표기로 바꿨습니다(채치 GPT → ChatGPT 1곳, 채치GPT → ChatGPT 1곳). "
+            "교정 전 원문도 저장합니다. 잘못 바뀐 것은 교정 전 원문에서 확인하세요."
+        ]
+        assert "채치" not in "\n".join(parts["llm_factory"].llm.prompts)
+
+    def test_교정_사전을_먼저_적용하고_남은_표기를_용어집으로_맞춘다(self, tmp_path):
+        segments = [Segment(0.0, 2.0, "엔트로픽 과 최치 pt는 다릅니다.")]
+        service, _ = _service(tmp_path, _settings("엔트로픽 => Anthropic"), transcriber=FakeTranscriber(segments))
+        job = _audio_job(service, tmp_path)
+        assert job.transcript.plain_text() == "Anthropic 과 ChatGPT는 다릅니다."
+        assert job.raw_transcript.plain_text() == "엔트로픽 과 최치 pt는 다릅니다."  # 두 단계 모두의 교정 전
+        assert job.notes[-2].startswith("교정 사전으로 1건을 바꿨습니다(엔트로픽 1건)")
+        assert job.notes[-1].startswith("발음이 비슷한 표기 1곳을 용어집 표기로 바꿨습니다(최치 pt → ChatGPT 1곳)")
 
     def test_AI_직접_분석_원문에도_적용한다(self, tmp_path):
         llm = FakeLlm(audio_answer="=====원문=====\n엔트로픽 발표")
@@ -226,7 +248,7 @@ class TestTermsFlow:
         assert job.notes[0] == "용어 힌트 5개를 받아쓰기에 넣었습니다(직접 입력 2개, 교정 사전 1개, 유튜브 정보 2개)."
 
     def test_용어가_없으면_힌트도_기록도_없다(self, tmp_path):
-        transcriber = FakeTranscriber(SEGMENTS)
+        transcriber = FakeTranscriber(PLAIN)
         service, _ = _service(tmp_path, transcriber=transcriber)
         job = _audio_job(service, tmp_path)
         assert transcriber.calls[0].hotwords == () and job.notes == []

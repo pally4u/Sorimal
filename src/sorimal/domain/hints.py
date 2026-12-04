@@ -28,6 +28,7 @@ _HANGUL = re.compile(r"[가-힣]")
 _LATIN_LETTER = re.compile(r"[A-Za-z]")
 KOREAN_TEXT_RATIO = 0.3  # 글자 가운데 한글이 이만큼 넘으면 한국어 글로 본다
 _LEADING_COMMON = re.compile(r"^(?:The|A|An|Our|Your|This|That)\s+")
+_TRAILING_DATE = re.compile(r"(?:\s+\d{2,4}[./-]\d{1,2}(?:[./-]\d{1,2})?)+$")  # 'KBS 2023.02.06' 의 날짜
 # 이름·기관명 뒤에는 조사·'님' 하나까지만 붙을 수 있다('교수법'처럼 낱말 가운데는 잡지 않는다)
 _TAIL = r"(?=(?:[이가은는을를의에와과도로님께]|에서|으로)?(?![가-힣]))"
 PERSON_TITLES = (
@@ -55,7 +56,7 @@ def clean_term(raw: str) -> str:
     return _SPACES.sub(" ", raw.strip().lstrip("#")).strip(" .·-")
 
 
-def parse_terms(text: str) -> tuple[str, ...]:
+def parse_terms(text: str, limit: int = MAX_TERMS, what: str = "용어") -> tuple[str, ...]:
     """사용자가 넣은 용어(줄바꿈·쉼표로 구분)를 읽는다."""
     terms: list[str] = []
     seen: set[str] = set()
@@ -64,13 +65,13 @@ def parse_terms(text: str) -> tuple[str, ...]:
         if not term:
             continue
         if len(term) < MIN_TERM_CHARS or len(term) > MAX_TERM_CHARS:
-            raise DomainError(f"용어 '{term[:20]}' 는 {MIN_TERM_CHARS}~{MAX_TERM_CHARS}자여야 합니다.")
+            raise DomainError(f"{what} '{term[:20]}' 는 {MIN_TERM_CHARS}~{MAX_TERM_CHARS}자여야 합니다.")
         key = term.casefold()
         if key not in seen:
             seen.add(key)
             terms.append(term)
-    if len(terms) > MAX_TERMS:
-        raise DomainError(f"용어는 {MAX_TERMS}개까지 넣을 수 있습니다(지금 {len(terms)}개).")
+    if len(terms) > limit:
+        raise DomainError(f"{what}는 {limit}개까지 넣을 수 있습니다(지금 {len(terms)}개).")
     return tuple(terms)
 
 
@@ -133,10 +134,15 @@ def _strong_latin(phrase: str, whole: str) -> bool:
 def _from_text(text: str, korean: bool = True, whole: str = "") -> list[str]:
     out = [m.group(1) for m in _HASHTAG.finditer(text)]
     text = _HASHTAG.sub(" ", text)
-    out += [f"{m.group(1)} {m.group(2)}" for m in _PERSON.finditer(text)]
+    # 이름은 세 글자가 대부분이다. 두·네 글자는 '님'이 붙을 때만 이름으로 본다('하원 의원', '인공지능 연구원' 제외)
+    out += [
+        f"{m.group(1)} {m.group(2)}"
+        for m in _PERSON.finditer(text)
+        if len(m.group(1)) == 3 or text[m.end() : m.end() + 1] == "님"
+    ]
     out += [m.group(1) for m in _ORG.finditer(text)]
     for m in _LATIN.finditer(text):
-        phrase = _LEADING_COMMON.sub("", m.group(0).strip(".-"))
+        phrase = _TRAILING_DATE.sub("", _LEADING_COMMON.sub("", m.group(0).strip(".-")))
         if len(phrase) < 3 or phrase.casefold() in _COMMON_LATIN or not any(c.isupper() for c in phrase):
             continue
         if not korean and not _strong_latin(phrase, whole or text):

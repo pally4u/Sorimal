@@ -6,9 +6,11 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ..domain.autocorrect import auto_correct
 from ..domain.corrections import apply_corrections, describe_counts
 from ..domain.document import DEFAULT_DOCUMENT_TYPE, DocumentType
 from ..domain.errors import DomainError
+from ..domain.glossary import glossary_for
 from ..domain.hints import extract_terms, merge_terms, parse_terms
 from ..domain.models import Job, JobStatus, ProcessingMode, SourceType, Summary, Transcript
 from ..domain.policy import ensure_audio_filename, is_youtube_url, validate_job_request
@@ -57,6 +59,8 @@ class _Prepared:
     audio: Path
     auto_terms: tuple[str, ...] = ()
 
+
+MAX_NOTED_CORRECTIONS = 8  # 작업 화면 안내에 보여 줄 발음 맞추기 종류 수
 
 class JobService:
     def __init__(
@@ -236,13 +240,13 @@ class JobService:
 
     @staticmethod
     def _set_terms(job: Job, user_terms: tuple[str, ...], settings: Settings, auto_terms: tuple[str, ...]) -> None:
-        """용어 힌트를 모은다: 직접 입력 → 교정 사전의 바른 표기 → 유튜브 정보."""
+        """용어 힌트를 모은다: 직접 입력 → 교정 사전의 바른 표기 → 내 용어집 → 유튜브 정보."""
         dictionary = tuple(rule.right for rule in settings.corrections)
-        merged = merge_terms(user_terms, dictionary, auto_terms)
+        merged = merge_terms(user_terms, dictionary, settings.glossary, auto_terms)
         job.terms = merged.terms
         if not merged.terms:
             return
-        labels = ("직접 입력", "교정 사전", "유튜브 정보")
+        labels = ("직접 입력", "교정 사전", "내 용어집", "유튜브 정보")
         parts = ", ".join(f"{label} {n}개" for label, n in zip(labels, merged.counts) if n)
         dropped = f" 상한을 넘은 {merged.dropped}개는 뺐습니다." if merged.dropped else ""
         job.note(f"용어 힌트 {len(merged.terms)}개를 받아쓰기에 넣었습니다({parts}).{dropped}")
@@ -294,8 +298,12 @@ class JobService:
 
     @classmethod
     def _correct(cls, job: Job, transcript: Transcript, settings: Settings) -> Transcript:
-        """교정 사전을 적용하고 원문 결함(환각 문구·반복·빈틈)을 경고로 남긴다."""
+        """교정 사전 → 발음 맞추기(용어집)를 적용하고 원문 결함(환각 문구·반복·빈틈)을 경고로 남긴다."""
+        original = transcript
         transcript = cls._apply_dictionary(job, transcript, settings)
+        transcript = cls._apply_glossary(job, transcript, settings)
+        if transcript is not original:
+            job.raw_transcript = original
         for warning in check_transcript(transcript):
             job.warn(warning)
         job.candidates = find_variants(transcript.plain_text(), job.terms)
@@ -310,8 +318,22 @@ class JobService:
         if not result.total:
             job.note(f"교정 사전: 규칙 {len(settings.corrections)}개 중 원문에 맞는 표기가 0건이었습니다.")
             return transcript
-        job.raw_transcript = transcript
         job.note(f"교정 사전으로 {result.total}건을 바꿨습니다({describe_counts(result.counts)}). 교정 전 원문도 저장합니다.")
+        return result.transcript
+
+    @staticmethod
+    def _apply_glossary(job: Job, transcript: Transcript, settings: Settings) -> Transcript:
+        """용어집(작업 용어 + 내 용어집 + 기본 용어집)과 읽기가 비슷한 틀린 표기를 바른 표기로 맞춘다."""
+        result = auto_correct(transcript, glossary_for((*job.terms, *settings.glossary)))
+        if not result.total:
+            return transcript
+        shown = ", ".join(f"{c.wrong} → {c.right} {c.count}곳" for c in result.corrections[:MAX_NOTED_CORRECTIONS])
+        rest = len(result.corrections) - MAX_NOTED_CORRECTIONS
+        more = f" 외 {rest}가지" if rest > 0 else ""
+        job.note(
+            f"발음이 비슷한 표기 {result.total}곳을 용어집 표기로 바꿨습니다({shown}{more}). "
+            "교정 전 원문도 저장합니다. 잘못 바뀐 것은 교정 전 원문에서 확인하세요."
+        )
         return result.transcript
 
     def _summarize(self, job: Job, transcript: Transcript, settings: Settings) -> None:

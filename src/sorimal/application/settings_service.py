@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from ..domain.corrections import add_rule, format_rules, make_rule, parse_rules
+from ..domain.glossary import BASE_GLOSSARY, parse_user_glossary
 from ..domain.errors import DomainError
 from ..domain.providers import ProviderKind
 from ..domain.settings import Settings, WhisperDevice, WhisperPreset, WhisperSpeed
@@ -51,6 +52,9 @@ class SettingsView:
     embedding_model: str
     corrections_text: str
     corrections_count: int
+    glossary_text: str
+    glossary_count: int
+    base_glossary: tuple[str, ...]
 
 
 @dataclass
@@ -79,6 +83,7 @@ class SettingsUpdate:
     embedding_enabled: bool | None = None
     embedding_model: str | None = None
     corrections_text: str | None = None  # 교정 사전 전체(한 줄에 '틀린 표기 => 바른 표기')
+    glossary_text: str | None = None  # 내 용어집 전체(바른 표기만, 한 줄에 하나)
 
 
 @dataclass
@@ -144,6 +149,8 @@ class SettingsService:
             settings.diarization.hf_token = update.hf_token.strip()
         if update.corrections_text is not None:
             settings.corrections = parse_rules(update.corrections_text)
+        if update.glossary_text is not None:
+            settings.glossary = parse_user_glossary(update.glossary_text)
         settings.validate()
         self._repo.save(settings)
         return _to_view(settings)
@@ -228,4 +235,7 @@ def _to_view(settings: Settings) -> SettingsView:
         embedding_model=settings.embedding.model,
         corrections_text=format_rules(settings.corrections),
         corrections_count=len(settings.corrections),
+        glossary_text="\n".join(settings.glossary),
+        glossary_count=len(settings.glossary),
+        base_glossary=tuple(t.term for t in BASE_GLOSSARY),
     )

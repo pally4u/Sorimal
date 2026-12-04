@@ -67,3 +67,10 @@ class TestExtract:
 
     def test_마침표_뒤_낱말은_앞_고유명사와_잇지_않는다(self):
         assert extract_terms("오늘은 Node.js 와 Gemini 2.0 Flash. Watch 기능을 함께 살펴보는 실습 영상입니다") == ("Node.js", "Gemini 2.0 Flash", "Watch")
+
+    def test_두_글자_이름은_님이_붙을_때만_날짜는_떼고(self):
+        terms = extract_terms(
+            "AI 돌풍 / KBS 2023.02.06.", "윤다솜 기자가 정리. 하원 의원 연설, 인공지능 연구원 출신 이수 연구원님 인터뷰"
+        )
+        assert "윤다솜 기자" in terms and "이수 연구원" in terms and "KBS" in terms
+        assert not any(t in terms for t in ("하원 의원", "인공지능 연구원", "KBS 2023.02.06"))

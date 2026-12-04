@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..application.errors import SettingsError
 from ..domain.corrections import add_rule, make_rule
+from ..domain.glossary import parse_user_glossary
 from ..domain.errors import DomainError
 from ..domain.models import Job
 from ..domain.providers import ProviderKind
@@ -103,6 +104,7 @@ def settings_to_dict(settings: Settings) -> dict:
         "diarization": {"hf_token": settings.diarization.hf_token},
         "embedding": {"enabled": settings.embedding.enabled, "model": settings.embedding.model},
         "corrections": [{"wrong": r.wrong, "right": r.right} for r in settings.corrections],
+        "glossary": list(settings.glossary),
     }
 
 
@@ -147,8 +149,16 @@ def settings_from_dict(data: dict) -> Settings:
         if not isinstance(raw, dict):
             raise ValueError("corrections 항목은 {wrong, right} 객체여야 합니다")
         corrections = add_rule(corrections, make_rule(str(raw.get("wrong", "")), str(raw.get("right", ""))))
+    glossary = data.get("glossary", [])
+    if not isinstance(glossary, list):
+        raise ValueError("glossary 는 문자열 목록이어야 합니다")
     settings = Settings(
-        llm=llm, whisper=whisper, diarization=diarization, embedding=embedding, corrections=corrections
+        llm=llm,
+        whisper=whisper,
+        diarization=diarization,
+        embedding=embedding,
+        corrections=corrections,
+        glossary=parse_user_glossary("\n".join(str(t) for t in glossary)),
     )
     settings.validate()
     return settings
